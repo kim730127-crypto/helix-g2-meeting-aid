@@ -60,7 +60,6 @@ import type { ConversationPresentation } from "./presentation";
 import {
   providerCredentialsForSession,
   persistedConfigFromForm,
-  savePersistedConfig,
   type LocalConfigStore,
   type SessionFormState,
   loadPersistedConfig,
@@ -75,7 +74,9 @@ import {
   pinnedSpeechLanguage,
   spokenLanguages,
 } from "./config";
-import { cueHistoryEntry, modeProfile, summarizeSession, type CopilotCue } from "@helix/conversation-sdk";
+import { cueHistoryEntry, modeProfile, summarizeSession, parseAgendaPack, type AgendaParseResult, type CopilotCue, type CopilotSuggestion } from "@helix/conversation-sdk";
+import { agendaNoticeCue } from "./agenda-cue";
+import { agendaPackProblem, cleanAgendaPack } from "./config";
 import { SessionNotebook, applyTodoOp, type SessionNotebookData, type TodoOp } from "@helix/conversation-sdk";
 import { EMPTY_OPENAI_KNOWLEDGE, cleanOpenAIKnowledgeState, deleteOpenAIKnowledge, syncOpenAIKnowledge, type KnowledgeDocument, type KnowledgeSyncProgress, type OpenAIKnowledgeState } from "@helix/conversation-sdk";
 import { MIN_RECAP_TRANSCRIPT_CHARS, SESSION_DIGEST_ENDPOINT, SESSION_DIGEST_PROMPT_VERSION, fallbackSessionRecap, isAutoSessionTitle, removeOpenAIKnowledgeDocument, sessionHasContent, sessionRecap, spokenChars, type SessionDigest, type UsageRecord } from "@helix/conversation-sdk";
@@ -606,7 +607,7 @@ export class G2ConversationController {
       files = await ingestPdfs(inputs, {
         parser: request.parser, signal: run.abort.signal,
         ...(request.extractLocal ? { extractLocal: request.extractLocal } : {}),
-        ...(request.parser === "openai" ? { openai: { fetch: fetcher, key, model: answerProviderInfo(this.config.answerProvider)?.api === "chat" ? DEFAULT_COPILOT_MODEL : this.config.copilotModel } } : {}),
+        ...(request.parser === "openai" ? { openai: { fetch: fetcher, key, model: (answerProviderInfo(this.config.answerProvider)?.api ?? "openai") !== "openai" ? DEFAULT_COPILOT_MODEL : this.config.copilotModel } } : {}),
         onStatus: status => { this.pdfFiles = status; this.emitHistory(); },
         save: async ({ session, entries }) => {
           await this.archiveQueue;
@@ -864,15 +865,17 @@ export class G2ConversationController {
     this.requireInitialized();
     await this.disconnect();
     this.presentation.reset();
+    this.agendaSay = []; this.copilotSay = []; this.agendaFrozen = false;
 
-    let config: PluginConfig = { ...persistedConfigFromForm(form), ...(this.config.modePrompts ? { modePrompts: this.config.modePrompts } : {}) };
+    let config: PluginConfig = { ...persistedConfigFromForm(form), ...(this.config.modePrompts ? { modePrompts: this.config.modePrompts } : {}), ...(this.config.agendaPack ? { agendaPack: this.config.agendaPack } : {}) };
     this.config = config;
     this.syncCues();
     this.localMemoryEnabled = config.useLocalMemory;
     this.webCheckEnabled = config.liveWebFactCheck;
     this.autoExplainEnabled = config.autoExplainTerms;
     const providerCredentials = providerCredentialsForSession(form);
-    await savePersistedConfig(this.bridge, form);
+    // Through the settings queue and from the merged config: the saved prep and custom mode prompts survive Connect, and a newer save is never overwritten.
+    try { await this.saveMemorySettings(); } catch { /* connecting never waits on settings storage */ }
     this.presentation.setStatus("connecting");
 
     const now = new Date().toISOString();
@@ -923,6 +926,13 @@ export class G2ConversationController {
       automation: () => ({ answerQuestions: this.config.autoAnswer, detectQuestions: this.config.autoQuestion }),
       responseStrategy: () => this.config.responseStrategy,
       modeInstructions: mode => this.config.modePrompts?.[mode],
+      // v0.18 meeting prep: prepared answers feed the answer brief; must-raise lines arrive as "say" suggestions; settled topics as light cues.
+      agenda: {
+        pack: () => this.agendaPackParsed()?.pack,
+        enabled: () => this.agendaOn() && !this.agendaFrozen && !this.disposed && !this.exiting,
+        onSay: lines => { if (this.agendaFrozen) return; this.agendaSay = lines; this.pushSuggestions(); },
+        onNotice: notice => { if (this.agendaOn()) this.presentation.applyCue(agendaNoticeCue(notice, ++this.agendaNoticeSeq)); },
+      },
     });
     this.transport = transport;
     this.uplinkIdle = false; // idle auto-pause: a new session has not reported silence yet
@@ -939,7 +949,7 @@ export class G2ConversationController {
         const changes = [model !== config.model ? `answers ${config.model} → ${model}` : "", copilotModel !== config.copilotModel ? `copilot ${config.copilotModel} → ${copilotModel}` : ""].filter(Boolean).join(", ");
         this.presentation.notice(`model-provider-${session.id}`, "Model switched", `${directProvider.label} can't run the selected model. Using ${changes}. Change it in Setup.`);
         config = { ...config, model, copilotModel };
-        this.config = config;
+        this.config = { ...this.config, model, copilotModel }; // the live config: a prep saved meanwhile is kept
         void this.saveSettings({ ...form, model, copilotModel }).catch(() => undefined);
       }
     }
@@ -955,7 +965,7 @@ export class G2ConversationController {
           cueModel !== config.cueModel ? `cues ${config.cueModel} → ${cueModel}` : ""].filter(Boolean).join(", ");
         this.presentation.notice(`model-access-${session.id}`, "Model switched", `Your OpenAI project can't use the selected model. Using ${changes}. Change it in Setup.`);
         config = { ...config, model, copilotModel, ...(cueModel ? { cueModel } : {}) };
-        this.config = config;
+        this.config = { ...this.config, model, copilotModel, ...(cueModel ? { cueModel } : {}) };
         void this.saveSettings({ ...form, model, copilotModel, ...(cueModel ? { cueModel } : {}) }).catch(() => undefined);
       }
       for (const listener of this.modelAccessListeners) listener({ accessible, model, copilotModel });
@@ -1270,7 +1280,7 @@ export class G2ConversationController {
   public async saveSettings(form: SessionFormState): Promise<void> {
     const config = persistedConfigFromForm(form);
     this.config = { ...config, useLocalMemory: this.localMemoryEnabled, liveWebFactCheck: this.webCheckEnabled, autoExplainTerms: this.autoExplainEnabled,
-      ...(this.config.modePrompts ? { modePrompts: this.config.modePrompts } : {}) };
+      ...(this.config.modePrompts ? { modePrompts: this.config.modePrompts } : {}), ...(this.config.agendaPack ? { agendaPack: this.config.agendaPack } : {}) };
     this.syncCues();
     const save = this.settingsQueue.then(async () => {
       try {
@@ -1455,7 +1465,7 @@ export class G2ConversationController {
   }
   /** The session digest is an OpenAI Responses call with the OpenAI key; a direct provider's copilot model cannot run it. */
   private digestModel(): string {
-    return answerProviderInfo(this.config.answerProvider)?.api === "chat" ? DEFAULT_COPILOT_MODEL : this.config.copilotModel;
+    return (answerProviderInfo(this.config.answerProvider)?.api ?? "openai") !== "openai" ? DEFAULT_COPILOT_MODEL : this.config.copilotModel;
   }
   /** The summary call for a session that is ending, bound to its transport (its fetch) and its key. */
   private sessionDigestRunner(): { model: string; digest: DigestRunner } | undefined {
@@ -1510,6 +1520,42 @@ export class G2ConversationController {
     return title;
   }
   // ---- end post-conversation summary ----
+  // ---- v0.18 meeting prep ----
+  private agendaSay: readonly CopilotSuggestion[] = [];
+  private copilotSay: readonly CopilotSuggestion[] = [];
+  private agendaNoticeSeq = 0;
+  /** True from the moment Stop begins: no new judge work or lines until the next Connect. */
+  private agendaFrozen = false;
+  private agendaCache?: { text: string; parsed: AgendaParseResult };
+  /** The parsed prep pack (cached per text); undefined without prep or when no line was usable. */
+  private agendaPackParsed(): AgendaParseResult | undefined {
+    const text = this.config.agendaPack;
+    if (!text) return undefined;
+    if (this.agendaCache?.text !== text) this.agendaCache = { text, parsed: parseAgendaPack(text) };
+    return this.agendaCache.parsed.pack.entries.length ? this.agendaCache.parsed : undefined;
+  }
+  /** Lines the wearer must say come first (at most two), then the copilot's own suggestions, within the five the presentation keeps. */
+  private agendaOn(): boolean { return modeProfile(this.config.conversationMode).presets.suggestions; }
+  private pushSuggestions(): void { this.presentation.setSuggestions(this.agendaOn() ? [...this.agendaSay, ...this.copilotSay].slice(0, 5) : []); }
+  public agendaPackText(): { readonly text: string; readonly entries: number; readonly errors: readonly string[] } {
+    const text = this.config.agendaPack ?? "", parsed = parseAgendaPack(text);
+    return { text, entries: parsed.pack.entries.length, errors: parsed.errors };
+  }
+  /** Saves (or, with "", clears) the meeting prep; it applies to the next connection (a running session keeps the pack it started with). */
+  public async setAgendaPack(text: string): Promise<{ readonly entries: number; readonly errors: readonly string[]; readonly saved: boolean }> {
+    const problem = agendaPackProblem(text);
+    if (problem) { const kept = this.agendaPackText(); return { entries: kept.entries, errors: [problem], saved: false }; } // the previous prep stays
+    const clean = cleanAgendaPack(text);
+    const { agendaPack: _old, ...rest } = this.config;
+    this.config = { ...rest, ...(clean ? { agendaPack: clean } : {}) };
+    const parsed = parseAgendaPack(clean ?? "");
+    this.settingsError = undefined;
+    await this.saveMemorySettings();
+    if (this.settingsError) return { entries: parsed.pack.entries.length, errors: [...parsed.errors, "The prep could not be stored on this phone; it applies until the app closes."], saved: false };
+    return { entries: parsed.pack.entries.length, errors: parsed.errors, saved: true };
+  }
+  // ---- end meeting prep ----
+
   /** v0.11: edit (or reset with "") the system prompt of one mode; applies to the next answer. */
   public setModePrompt(mode: ConversationMode, prompt: string): Promise<void> {
     const prompts = { ...this.config.modePrompts };
@@ -1532,7 +1578,7 @@ export class G2ConversationController {
   /** Setup → Test provider key: one tiny completion against the selected direct provider (DeepSeek, Qwen, GLM, Kimi). */
   public async testProviderKey(providerId: string, key: string, model: string): Promise<ProviderKeyTestResult> {
     const provider = answerProviderInfo(providerId);
-    if (!provider || provider.api === "openai") return { status: "error", message: "Select DeepSeek, Qwen, Zhipu GLM or Moonshot Kimi as the answer provider first.", model };
+    if (!provider || provider.api === "openai") return { status: "error", message: "Select Claude, DeepSeek, Qwen, Zhipu GLM or Moonshot Kimi as the answer provider first.", model };
     const fetcher = this.keyTestFetch ?? ((url: string, init?: RequestInit) => globalThis.fetch(url, init));
     return testProviderKey(fetcher, provider, key, providerModel(provider, model, "answer"));
   }
@@ -1555,7 +1601,7 @@ export class G2ConversationController {
       onSummary: summary => { if (live()) { this.presentation.applySummary(summary); this.noteSessionSummary(sessionId, summary.bullets, summary.keyFacts); } },
       onConcept: concept => { if (live()) { this.presentation.applyConcept(concept); this.noteSessionConcept(sessionId, concept.term, concept.explanation); } },
       onConflict: conflict => { if (live()) this.presentation.applyConflict(conflict, !this.holding); },
-      onSuggestions: items => { if (live()) this.presentation.setSuggestions(items); },
+      onSuggestions: items => { if (live()) { this.copilotSay = items; this.pushSuggestions(); } },
       onAsk: ask => { if (live()) this.presentation.applyAsk(ask); },
       onVerification: result => { if (live()) this.presentation.applyVerification(result); },
       onClaim: claim => { if (live()) this.presentation.applyClaim(claim); },
@@ -1758,6 +1804,7 @@ export class G2ConversationController {
     // v0.13: what ended, and the summary call bound to its transport and key (both are released below).
     const ended = this.session, digest = ended ? this.sessionDigestRunner() : undefined;
     this.session = undefined;
+    this.agendaFrozen = true;
     this.archiveSessionId = undefined;
     this.sessionKey = undefined;
     this.cancelClick();
@@ -1901,7 +1948,7 @@ export class G2ConversationController {
     this.presentation.setMode(mode);
     this.syncCues();
     this.presentation.setInteraction(`MODE · ${modeProfile(mode).label.toUpperCase()}`);
-    if (!presets.suggestions) this.presentation.setSuggestions([]);
+    if (!presets.suggestions) { this.copilotSay = []; this.presentation.setSuggestions([]); } else this.pushSuggestions();
     for (const listener of this.modeListeners) { try { listener(this.config); } catch { /* isolate UI */ } }
     return this.saveMemorySettings();
   }

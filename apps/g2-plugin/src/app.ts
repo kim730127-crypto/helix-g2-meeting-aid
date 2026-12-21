@@ -219,6 +219,8 @@ export async function bootstrap(root: HTMLElement, bridge: G2BridgePort & { rebu
     onModeChange: mode => controller.setMode(mode),
     getModePrompt: mode => controller.modePrompt(mode),
     onModePromptChange: (mode, prompt) => controller.setModePrompt(mode, prompt),
+    getAgendaPack: () => controller.agendaPackText(),
+    onAgendaPackChange: text => controller.setAgendaPack(text),
     onStopRehearsal: () => controller.stopRehearsal(),
     onRehearse: async (scriptId, speed) => {
       const title = REHEARSAL_SCRIPTS.find(script => script.id === scriptId)?.title ?? scriptId;
@@ -278,6 +280,7 @@ export async function bootstrap(root: HTMLElement, bridge: G2BridgePort & { rebu
   // ---- end lifecycle ----
 
   await controller.initialize();
+  ui.refreshAgendaPack();
   // Mark the models this key can use before Connect, so Connect never waits on it.
   const keyInput = root.querySelector<HTMLInputElement>("#openai-api-key");
   const precheck = () => { if (keyInput?.value.trim()) void controller.checkModelAccess(keyInput.value).catch(() => undefined); };

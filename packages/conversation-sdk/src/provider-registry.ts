@@ -47,8 +47,8 @@ export interface AnswerProviderInfo {
   readonly credential: ProviderCredentialName;
   /** Fixed API base (no trailing slash); `${baseUrl}/chat/completions` is the chat endpoint. */
   readonly baseUrl: string;
-  /** "openai" = the OpenAI code path; "chat" = OpenAI-compatible Chat Completions only. */
-  readonly api: "openai" | "chat";
+  /** "openai" = the OpenAI code path; "chat" = OpenAI-compatible Chat Completions only; "anthropic" = the native Claude Messages API. */
+  readonly api: "openai" | "chat" | "anthropic";
   readonly models: readonly AnswerModelInfo[];
   readonly defaultModel: string;
   readonly defaultCopilotModel: string;
@@ -108,6 +108,18 @@ const KIMI_MODELS = [
   model("kimi-k3", "Kimi K3 · always reasons", 1_048_576, 1_048_576, { reasoning: true }),
 ];
 
+/**
+ * Claude (Anthropic), native Messages API. Current models (docs.claude.com, 2026-12-21): all 1M context, 128K output.
+ * Thinking is left at each model's default (Sonnet 5.5 and Opus 5.5 reject thinking "disabled"); Helix sends
+ * output_config.effort "low" so live answers start quickly. Haiku 5.5 is listed "From $0.10 / $0.50 per MTok" only, so it
+ * carries no price here and shows "price n/a" rather than a lower bound.
+ */
+const CLAUDE_MODELS = [
+  model("claude-haiku-5-5", "Claude Haiku 5.5 · fastest (recommended)", 1_000_000, 128_000),
+  model("claude-sonnet-5-5", "Claude Sonnet 5.5 · balanced", 1_000_000, 128_000, { price: { input: 2, cachedInput: 0.2, output: 10 } }),
+  model("claude-opus-5-5", "Claude Opus 5.5 · strongest, slower", 1_000_000, 128_000, { price: { input: 4, cachedInput: 0.4, output: 20 } }),
+];
+
 const NO_SEARCH = "has no web search that returns sources through this API";
 const thinkingOff = Object.freeze({ thinking: Object.freeze({ type: "disabled" }) });
 
@@ -165,6 +177,13 @@ export const ANSWER_PROVIDER_CATALOG: readonly AnswerProviderInfo[] = Object.fre
     tokenParam: "max_completion_tokens", streamOptions: { include_usage: true }, jsonObject: true,
     quick: id => /^kimi-k3/u.test(id) ? { reasoning_effort: "low" } : {}, keyUrl: "platform.kimi.ai",
   },
+  {
+    id: "anthropic", label: "Claude", title: "Anthropic Claude · Messages API", vendor: "anthropic", credential: "anthropic", baseUrl: "https://api.anthropic.com/v1", api: "anthropic",
+    models: CLAUDE_MODELS, defaultModel: "claude-haiku-5-5", defaultCopilotModel: "claude-haiku-5-5", search: "none",
+    searchNote: "Helix does not use Claude's web search tool yet.",
+    // Claude 5 models answer with adaptive thinking; effort "low" keeps live answers fast. max_tokens covers thinking and text together.
+    tokenParam: "max_tokens", minOutputTokens: 512, jsonObject: false, quick: () => ({ output_config: { effort: "low" } }), keyUrl: "console.anthropic.com",
+  },
 ] satisfies AnswerProviderInfo[]);
 
 /** Catalog models of the non-OpenAI providers (model-catalog.ts merges them into its id lookup). */
@@ -200,7 +219,7 @@ export function providerModel(provider: AnswerProviderInfo, requested: string | 
 export function directEndpoint(providerId: string | undefined, modelId: string, responses = true): { id: string; url: string; provider: string; model: string } {
   const provider = answerProviderInfo(providerId);
   if (!provider || provider.api === "openai") return { id: "openai-direct", url: `https://api.openai.com/v1/${responses ? "responses" : "chat/completions"}`, provider: "openai", model: modelId };
-  return { id: `${provider.id}-direct`, url: `${provider.baseUrl}/chat/completions`, provider: provider.vendor, model: modelId };
+  return { id: `${provider.id}-direct`, url: `${provider.baseUrl}/${provider.api === "anthropic" ? "messages" : "chat/completions"}`, provider: provider.vendor, model: modelId };
 }
 
 /** Where web checks for a session are sent: a provider, its key, and a model that supports the search. */
@@ -251,7 +270,7 @@ export function searchAvailability(answerProviderId: string | undefined, has: Pa
 export function providerLimitations(answerProviderId: string | undefined, has: Partial<Record<ProviderCredentialName, boolean>>): string[] {
   const provider = answerProviderInfo(answerProviderId);
   if (!provider || provider.api === "openai") return [];
-  const notes = [`${provider.label} is called through Chat Completions: the OpenAI Responses API and its model list check are not used.`];
+  const notes = [`${provider.label} is called through ${provider.api === "anthropic" ? "the native Messages API" : "Chat Completions"}: the OpenAI Responses API is not used for answers.`];
   notes.push(has.openai
     ? "OpenAI realtime transcription and the OpenAI knowledge base (vector store) keep using your OpenAI key."
     : "Without an OpenAI key: OpenAI transcription (Realtime, GPT Transcribe, Whisper) is unavailable, so pick Deepgram or Soniox; the OpenAI knowledge base is off and answers use the knowledge saved on this phone.");

@@ -34,3 +34,4 @@ export * from "./todo-list.js";
 export * from "./session-notebook.js";
 export * from "./audio-tap.js";
 export * from "./soniox-live.js";
+export * from "./agenda.js";

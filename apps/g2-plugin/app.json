@@ -30,6 +30,7 @@
         "https://open.bigmodel.cn",
         "https://api.z.ai",
         "https://api.moonshot.ai",
+        "https://api.anthropic.com",
         "ws://helix-tap.local:8787",
         "ws://172.20.10.2:8787",
         "ws://172.20.10.3:8787",

@@ -77,8 +77,8 @@ export interface ProviderProfilePreferences {
   readonly answerProvider?: string;
 }
 
-// deepseek / dashscope (Alibaba Qwen) / zhipu / moonshot: answer and copilot providers called directly from the phone.
-export const PROVIDER_CREDENTIAL_NAMES = ["openai", "deepgram", "soniox", "omi", "deepseek", "dashscope", "zhipu", "moonshot"] as const;
+// deepseek / dashscope (Alibaba Qwen) / zhipu / moonshot / anthropic (Claude): answer and copilot providers called directly from the phone.
+export const PROVIDER_CREDENTIAL_NAMES = ["openai", "deepgram", "soniox", "omi", "deepseek", "dashscope", "zhipu", "moonshot", "anthropic"] as const;
 export type ProviderCredentialName = typeof PROVIDER_CREDENTIAL_NAMES[number];
 export const MAX_PROVIDER_CREDENTIAL_LENGTH = 8_192;
 

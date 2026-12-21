@@ -1,7 +1,7 @@
 # Answer providers, news-backed fact search and answer length
 
-Everything here runs on the phone. Keys stay on the phone, each key is sent only to its own
-provider's fixed base URL, and every origin is listed in `apps/g2-plugin/app.json`.
+Everything here runs on the phone. Keys are entered on the phone, each key is sent only to its own
+provider's fixed base URL (and not stored beyond the phone), and every origin is listed in `apps/g2-plugin/app.json`.
 
 ## Answer providers (Setup → Models → Answer provider)
 
@@ -14,8 +14,9 @@ provider's fixed base URL, and every origin is listed in `apps/g2-plugin/app.jso
 | `zhipu` | Zhipu GLM, bigmodel.cn | `https://open.bigmodel.cn/api/paas/v4` | Zhipu | `glm-5.2`, `glm-5.3`, `glm-5-turbo`, `glm-5`, `glm-4.7`, `glm-4.7-flash` | Web Search API (`/web_search`, recency filter, publish dates) |
 | `zai` | Zhipu GLM, Z.ai | `https://api.z.ai/api/paas/v4` | Zhipu | `glm-5.2`, `glm-5.3`, `glm-5`, `glm-4.7` | none verified |
 | `moonshot` | Moonshot Kimi | `https://api.moonshot.ai/v1` | Moonshot | `kimi-k3.1-pro`, `kimi-k3` | none |
+| `anthropic` | Claude (Anthropic) | `https://api.anthropic.com/v1` | Anthropic | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` | none (see the Claude section below) |
 
-The non-OpenAI providers are called through Chat Completions (`packages/conversation-sdk/src/chat-providers.ts`).
+The non-OpenAI providers are called through Chat Completions, except Claude, which uses the native Messages API (`packages/conversation-sdk/src/chat-providers.ts`, `anthropic-provider.ts`).
 Their differences are written down in `provider-registry.ts`:
 
 - Thinking: DeepSeek and GLM send `thinking: { type: "disabled" }`, Qwen sends `enable_thinking: false`,
@@ -26,12 +27,12 @@ Their differences are written down in `provider-registry.ts`:
 - Copilot analysis puts the schema in the prompt and the SDK validates every field as before. JSON mode
   (`response_format: { type: "json_object" }`) is sent to DeepSeek, Zhipu (bigmodel.cn) and Kimi, where it is
   documented; Qwen compatible mode and Z.ai get the prompt only.
-- Cost: only DeepSeek publishes USD list prices (the peak rate is used, so estimates are an upper bound).
-  Qwen, GLM and Kimi show "price n/a".
+- Cost: DeepSeek (peak rate, so estimates are an upper bound), Claude Sonnet 5.5 and Opus 5.5 have list prices in the catalog.
+  Qwen, GLM, Kimi and Claude Haiku 5.5 show "price n/a".
 
 With a non-OpenAI provider selected:
 
-- The OpenAI Responses API and the OpenAI model-list check are not used.
+- The OpenAI Responses API is not used for answers. The one-time OpenAI model-list check still runs if an OpenAI key is entered (for example for transcription), and only then.
 - OpenAI transcription profiles (Realtime, GPT Transcribe, Whisper) still need an OpenAI key. Without one, pick
   Deepgram or Soniox; Connect says so.
 - The OpenAI knowledge base (vector store) and History → Generate summary keep using the OpenAI key. Without one,
@@ -80,3 +81,13 @@ Standard sends exactly the prompts and limits used before the setting existed.
 
 All of the above is covered by unit tests with mocked provider responses. No live request was made to DeepSeek,
 Qwen, Zhipu or Moonshot, and nothing here was run on G2 glasses or inside the Even Realities app WebView.
+
+## Claude (Anthropic), added 2026-12-21
+
+- Provider id `anthropic`, key field "Anthropic (Claude) API key", fixed origin `https://api.anthropic.com` (also in the app.json whitelist).
+- Called through the **native Messages API** (`POST /v1/messages`, SSE streaming), not Anthropic's OpenAI-compatible endpoint: that endpoint's POST responses carry no `access-control-allow-origin` header, so a WebView cannot read them (checked 2026-12-21). The native endpoint answers with `access-control-allow-origin: *` when the request sends `anthropic-dangerous-direct-browser-access: true`; the key is the user's own and stays on the phone.
+- Models: `claude-haiku-5-5` (default, fastest), `claude-sonnet-5-5`, `claude-opus-5-5`; custom ids are sent as-is. Thinking is left at each model's default (Sonnet and Opus 5.5 reject `thinking: disabled`) and Helix sends `output_config.effort: "low"` for live use. Only `text_delta` is shown; thinking text is never displayed or spoken.
+- No web search through Claude yet (`search: none`): web and news checks use an OpenAI key when one is entered.
+- Claude has no speech-to-text. Pick Deepgram, Soniox or OpenAI transcription for the audio.
+- ChatGPT: the OpenAI provider (Responses API, `openai-responses`) was already there and stays the default. It takes an OpenAI **API** key; a ChatGPT subscription login cannot be used by a phone plugin.
+- Unverified without a real key: live latency, whether `effort: "low"` is accepted by every listed model on every account (Setup → Test provider key sends one tiny request to find out).

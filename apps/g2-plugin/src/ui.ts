@@ -162,6 +162,10 @@ export interface CompanionUiActions {
   readonly getModePrompt?: (mode: SessionFormState["conversationMode"]) => { readonly text: string; readonly custom: boolean };
   /** Save (or, with "", reset) the system prompt of a mode. */
   readonly onModePromptChange?: (mode: SessionFormState["conversationMode"], prompt: string) => void | Promise<void>;
+  /** v0.18 meeting prep: the saved pack text with how many lines parsed and which did not. */
+  readonly getAgendaPack?: () => { readonly text: string; readonly entries: number; readonly errors: readonly string[] };
+  /** Save (or, with "", clear) the meeting prep; resolves with the parse result. */
+  readonly onAgendaPackChange?: (text: string) => Promise<{ readonly entries: number; readonly errors: readonly string[]; readonly saved: boolean }>;
   /** v0.10: a mode chip (or the Setup mode select) was chosen; switches live. */
   readonly onModeChange?: (mode: SessionFormState["conversationMode"]) => void | Promise<void>;
 }
@@ -175,6 +179,14 @@ export interface CompanionUiOptions {
 }
 
 const CUSTOM_MODEL = "__custom__";
+/** Fictional example of the meeting-prep text (Setup → Meeting prep → Insert example). */
+const AGENDA_EXAMPLE = [
+  "# Example (fictional licensing call)",
+  "DONE | upfront | kw: upfront, signing fee | note: 사전 합의 - 우리 제안 유지 | a: Our proposal stands as we discussed.",
+  "RAISE | territory | kw: territor, exclusiv | q: Is the license exclusive, and which territories does it cover? | ko: 독점 여부와 대상 지역은?",
+  "RAISE | improvements | kw: improvement, ownership | q: Who owns improvements and data generated under the collaboration? | ko: 개선 발명과 데이터의 소유는?",
+  "QA | q: When can you share the stability data? | a: We can share the data package next week. | ko: 안정성 자료 공유 시점",
+].join("\n");
 const MIRROR_OPEN_KEY = "helix.mirror.open.v1";
 const CONTROLS_OPEN_KEY = "helix.controls.open.v1";
 const ACTIVE = ["connected", "listening", "paused"];
@@ -194,6 +206,7 @@ export class CompanionUi {
   /** A frame changed while the mirror was off screen: repaint when it comes back. */
   private mirrorStale = false;
   private loadModePrompt?: () => void;
+  private loadAgendaPack?: () => void;
   private controller?: G2ConversationController;
   private actions?: CompanionUiActions;
   private unsubscribeSettings?: () => void;
@@ -319,6 +332,27 @@ export class CompanionUi {
     this.button("mode-prompt-save").addEventListener("click", () => savePrompt(this.textarea("mode-prompt").value));
     this.button("mode-prompt-reset").addEventListener("click", () => savePrompt(""));
     this.loadModePrompt();
+    // v0.18 meeting prep editor
+    const showAgenda = (result: { entries: number; errors: readonly string[]; saved: boolean }) => {
+      if (!result.saved) { this.element("agenda-pack-status").textContent = `Not saved. ${result.errors.join(" ")}`; return; }
+      const note = result.errors.length ? ` ${result.errors.length} line(s) not used: ${result.errors.slice(0, 2).join("; ")}` : "";
+      this.element("agenda-pack-status").textContent = `${result.entries} item(s) saved. Applies from the next connection.${note}`;
+    };
+    // Read again after the controller has loaded the saved settings (bind runs before that), so the field never looks empty while a prep is active.
+    this.loadAgendaPack = () => {
+      const saved = actions.getAgendaPack?.();
+      if (!saved) return;
+      this.textarea("agenda-pack").value = saved.text;
+      if (saved.text) this.element("agenda-pack-status").textContent = `${saved.entries} item(s) saved from earlier. Applies from the next connection. Clear it before a meeting that should not use it.`;
+    };
+    this.loadAgendaPack();
+    const saveAgenda = (text: string) => void Promise.resolve(actions.onAgendaPackChange?.(text)).then(result => { if (result) showAgenda(result); }, () => { this.element("agenda-pack-status").textContent = "The prep could not be saved."; });
+    this.button("agenda-pack-save").addEventListener("click", () => saveAgenda(this.textarea("agenda-pack").value));
+    this.button("agenda-pack-clear").addEventListener("click", () => { this.textarea("agenda-pack").value = ""; saveAgenda(""); });
+    this.button("agenda-pack-example").addEventListener("click", () => {
+      this.textarea("agenda-pack").value = AGENDA_EXAMPLE;
+      this.element("agenda-pack-status").textContent = "Example inserted (fictional). Edit it, then Save prep.";
+    });
     // v0.10 mode chips: switch live; the controller applies the presets and echoes the config back.
     this.element("modebar").addEventListener("click", event => {
       const chip = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-mode]");
@@ -367,7 +401,7 @@ export class CompanionUi {
     this.button("test-openai-key").addEventListener("click", () => { void testKey(); });
     const testProviderKey = async () => {
       const provider = answerProviderInfo(this.select("answer-provider").value), status = this.element("provider-key-test-status");
-      if (!provider || provider.api === "openai") { status.dataset.state = "error"; status.textContent = "Pick DeepSeek, Qwen, Zhipu GLM or Moonshot Kimi under Models → Answer provider, then test its key here."; return; }
+      if (!provider || provider.api === "openai") { status.dataset.state = "error"; status.textContent = "Pick Claude, DeepSeek, Qwen, Zhipu GLM or Moonshot Kimi under Models → Answer provider, then test its key here."; return; }
       const key = this.input(`${provider.credential}-api-key`).value.trim();
       if (!key) { status.dataset.state = "error"; status.textContent = `Enter a ${provider.label} API key first.`; return; }
       if (!actions.onTestProviderKey) return;
@@ -494,6 +528,9 @@ export class CompanionUi {
       });
     });
   }
+
+  /** Refreshes the Meeting prep field from the controller (call once the saved settings are loaded). */
+  public refreshAgendaPack(): void { this.loadAgendaPack?.(); }
 
   public attachHistory(controller: G2ConversationController): void {
     this.controller = controller;
@@ -708,7 +745,7 @@ export class CompanionUi {
   }
 
   public clearProviderKeys(preserveImportKey = false): void {
-    for (const id of ["openai-api-key", "deepgram-api-key", "soniox-api-key", "omi-api-key", "deepseek-api-key", "dashscope-api-key", "zhipu-api-key", "moonshot-api-key"]) {
+    for (const id of ["openai-api-key", "deepgram-api-key", "soniox-api-key", "omi-api-key", "deepseek-api-key", "dashscope-api-key", "zhipu-api-key", "moonshot-api-key", "anthropic-api-key"]) {
       if (preserveImportKey && id === "omi-api-key") continue;
       this.input(id).value = "";
     }
@@ -769,6 +806,7 @@ export class CompanionUi {
       dashscopeApiKey: this.input("dashscope-api-key").value,
       zhipuApiKey: this.input("zhipu-api-key").value,
       moonshotApiKey: this.input("moonshot-api-key").value,
+      anthropicApiKey: this.input("anthropic-api-key").value,
       answerLength: this.select("answer-length").value as NonNullable<SessionFormState["answerLength"]>,
       newsSearch: this.input("news-search").checked,
       ...this.sessionIdentity,
@@ -809,7 +847,7 @@ export class CompanionUi {
 
   /** The settings-persistence payload: identical to readForm but never carries keys. */
   public readSettings(): SessionFormState {
-    return { ...this.readForm(), openaiApiKey: "", deepgramApiKey: "", sonioxApiKey: "", omiApiKey: "", deepseekApiKey: "", dashscopeApiKey: "", zhipuApiKey: "", moonshotApiKey: "", accessToken: "" };
+    return { ...this.readForm(), openaiApiKey: "", deepgramApiKey: "", sonioxApiKey: "", omiApiKey: "", deepseekApiKey: "", dashscopeApiKey: "", zhipuApiKey: "", moonshotApiKey: "", anthropicApiKey: "", accessToken: "" };
   }
 
   private scheduleSettingsSave(): void {
@@ -978,6 +1016,7 @@ export class CompanionUi {
     this.input("dashscope-api-key").value = state.credentials.dashscope ?? "";
     this.input("zhipu-api-key").value = state.credentials.zhipu ?? "";
     this.input("moonshot-api-key").value = state.credentials.moonshot ?? "";
+    this.input("anthropic-api-key").value = state.credentials.anthropic ?? "";
     this.input("save-api-keys").checked = state.saveApiKeysOnPhone;
     if (state.warning !== undefined) this.setProviderKeyNotice(state.warning, true);
     this.updateModelNotes(); // search availability depends on which keys are present
@@ -994,13 +1033,13 @@ export class CompanionUi {
   }
 
   private updateModelNotes(): void {
-    const providerId = this.select("answer-provider").value, direct = answerProviderInfo(providerId)?.api === "chat";
+    const providerId = this.select("answer-provider").value, direct = (answerProviderInfo(providerId)?.api ?? "openai") !== "openai";
     const model = providerModels(providerId).find(item => item.id === this.selectedAnswerModel());
     this.element("answer-model-note").textContent = model
       ? `${model.price ? `$${model.price.input} in · $${model.price.output} out per 1M tokens${direct ? " (peak list price)" : ""}` : direct ? "price n/a: no USD list price verified, cost shows as n/a" : "No published price: cost shows as n/a"}${model.reasoning ? " · reasoning model" : ""}${model.responsesOnly ? " · Responses API" : ""}`
       : "Custom id: sent as-is. Cost shows as n/a unless the id matches a known model.";
     // Which keys are entered decides where fact checks can search; say it plainly, including "nowhere".
-    const has = { openai: this.hasKey("openai-api-key"), deepseek: this.hasKey("deepseek-api-key"), dashscope: this.hasKey("dashscope-api-key"), zhipu: this.hasKey("zhipu-api-key"), moonshot: this.hasKey("moonshot-api-key") };
+    const has = { openai: this.hasKey("openai-api-key"), deepseek: this.hasKey("deepseek-api-key"), dashscope: this.hasKey("dashscope-api-key"), zhipu: this.hasKey("zhipu-api-key"), moonshot: this.hasKey("moonshot-api-key"), anthropic: this.hasKey("anthropic-api-key") };
     const search = searchAvailability(providerId, has);
     const searchNote = this.element("search-provider-note");
     searchNote.textContent = search.message; searchNote.classList.toggle("is-warning", !search.available);
@@ -1691,7 +1730,7 @@ export function providerModelOptionsMarkup(providerId: string, kind: "answer" | 
 
 /** Direct providers for the Answer provider picker, after the two OpenAI APIs. */
 function directProviderOptionsMarkup(): string {
-  return `<optgroup label="Direct providers · Chat Completions">${ANSWER_PROVIDER_CATALOG.filter(provider => provider.api === "chat")
+  return `<optgroup label="Direct providers · Claude, DeepSeek, Qwen, GLM, Kimi">${ANSWER_PROVIDER_CATALOG.filter(provider => provider.api !== "openai")
     .map(provider => `<option value="${escapeHtml(provider.id)}">${escapeHtml(provider.title)}</option>`).join("")}</optgroup>`;
 }
 
@@ -1964,6 +2003,16 @@ export function companionMarkup(rehearsalScripts: readonly RehearsalScriptOption
                   <button id="mode-prompt-reset" class="button button-quiet button-small" type="button" disabled>Reset to built-in</button>
                 </div>
               </div>
+              <div class="mode-prompt" data-no-persist>
+                <label for="agenda-pack">Meeting prep (agenda, prepared answers)</label>
+                <textarea id="agenda-pack" rows="8" maxlength="20000" spellcheck="false" placeholder="DONE | topic | kw: words | note: reminder | a: prepared answer&#10;RAISE | topic | kw: words | q: English question | ko: Korean meaning&#10;QA | q: question they may ask | a: prepared answer"></textarea>
+                <p id="agenda-pack-status" class="field-note" role="status">One line per item. DONE: settled in prep, shows a light OK note. RAISE: you must bring it up, shows the English line to say. QA: a question they may ask, with your prepared answer. Applies from the next connection.</p>
+                <div class="mode-prompt-actions">
+                  <button id="agenda-pack-save" class="button button-secondary button-small" type="button">Save prep</button>
+                  <button id="agenda-pack-example" class="button button-quiet button-small" type="button">Insert example</button>
+                  <button id="agenda-pack-clear" class="button button-quiet button-small" type="button">Clear</button>
+                </div>
+              </div>
               <fieldset class="toggle-group">
                 <legend>Conversation automation</legend>
                 <label class="toggle"><input id="auto-question" type="checkbox" /><span>Detect questions</span></label>
@@ -1992,6 +2041,9 @@ export function companionMarkup(rehearsalScripts: readonly RehearsalScriptOption
                 </label>
                 <label for="omi-api-key">Omi API key (import and automatic import)
                   <input id="omi-api-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="8192" />
+                </label>
+                <label for="anthropic-api-key">Anthropic (Claude) API key
+                  <input id="anthropic-api-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="8192" />
                 </label>
                 <label for="deepseek-api-key">DeepSeek API key
                   <input id="deepseek-api-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="8192" />

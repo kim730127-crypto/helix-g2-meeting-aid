@@ -59,6 +59,8 @@ export const ANSWER_PROVIDERS = [
   "zhipu",
   "zai",
   "moonshot",
+  // Native Messages API (SDK anthropic-provider.ts): Claude.
+  "anthropic",
 ] as const;
 export type AnswerProviderProfile = typeof ANSWER_PROVIDERS[number];
 
@@ -114,6 +116,8 @@ export interface PluginConfig {
   readonly copilotPeople?: boolean;
   /** v0.11: the user's edited system prompt per mode (absent = the built-in prompt). */
   readonly modePrompts?: Readonly<Record<string, string>>;
+  /** v0.18 meeting prep (agenda pack text, see the SDK agenda.ts). Absent = no prep. */
+  readonly agendaPack?: string;
   /** Answer length: brief | standard | detailed. Optional so older literals stay valid; absent = standard. */
   readonly answerLength?: AnswerLength;
   /** Fact checks prefer the latest news and show dated sources. Absent = on. */
@@ -137,6 +141,8 @@ export interface SessionFormState extends PluginConfig {
   readonly dashscopeApiKey?: string;
   readonly zhipuApiKey?: string;
   readonly moonshotApiKey?: string;
+  /** Anthropic (Claude) key. */
+  readonly anthropicApiKey?: string;
 }
 
 export interface ProviderCredentialLoadResult {
@@ -286,6 +292,20 @@ export function applyModePreset<T extends PluginConfig>(config: T, mode: Convers
     copilotSuggestions: presets.suggestions, copilotImplicitAsks: presets.implicitAsks, copilotWebGrounding: presets.webGrounding,
     copilotClaims: presets.claims, copilotPeople: presets.people, copilotCues: presets.cues === true,
   };
+}
+
+/** The meeting-prep text: trimmed, at most 20 000 characters, dropped when it looks like it holds an API key. */
+export function cleanAgendaPack(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const text = value.replace(/\u0000/gu, "").trim().slice(0, 20_000);
+  return text && !agendaPackProblem(text) ? text : undefined;
+}
+
+/** Why a prep text must not be saved (it looks like it holds a credential), or undefined when it is fine. */
+export function agendaPackProblem(value: string): string | undefined {
+  return SECRET_VALUE_PATTERNS.some(pattern => pattern.test(value))
+    ? "The prep looks like it contains a credential (API key, token or password). It was not saved. Enter keys only in the provider key fields."
+    : undefined;
 }
 
 /** Keeps only known modes with a non-empty prompt (<= 4000 chars) that differs from the built-in one. */
@@ -482,6 +502,7 @@ export function normalizePluginConfig(value: unknown, device?: readonly string[]
     copilotCues: cuesEnabled({ copilotCues: candidate.copilotCues as boolean | undefined, conversationMode: mode }),
     cueModel: cleanString(candidate.cueModel, DEFAULT_CONFIG.cueModel!, 100),
     ...(cleanModePrompts(candidate.modePrompts) ? { modePrompts: cleanModePrompts(candidate.modePrompts)! } : {}),
+    ...(cleanAgendaPack(candidate.agendaPack) ? { agendaPack: cleanAgendaPack(candidate.agendaPack)! } : {}),
   };
 }
 
@@ -537,6 +558,7 @@ export function providerCredentialsFromForm(form: SessionFormState): SessionStar
     ...(form.dashscopeApiKey === undefined ? {} : { dashscope: form.dashscopeApiKey }),
     ...(form.zhipuApiKey === undefined ? {} : { zhipu: form.zhipuApiKey }),
     ...(form.moonshotApiKey === undefined ? {} : { moonshot: form.moonshotApiKey }),
+    ...(form.anthropicApiKey === undefined ? {} : { anthropic: form.anthropicApiKey }),
   });
 }
 

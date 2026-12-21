@@ -10,6 +10,7 @@ import type { Citation } from "./copilot-types.js";
 import { answerOutputTokens, DirectProviderError, httpFailure, isContextOverflow, parseChatUsage, parseCitation, parseStreamEvent, promptContextFailure, stoppedAnswerFailure, unreadableStream, type AnswerRequestOptions, type DirectFetch } from "./direct-providers.js";
 import { answerModelInfo, type RawUsage } from "./model-catalog.js";
 import type { AnswerProviderInfo } from "./provider-registry.js";
+import { anthropicAnswerStream, anthropicComplete } from "./anthropic-provider.js";
 
 const FRAMING_RESERVE = 1024;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -104,6 +105,7 @@ export function providerSearchTools(provider: AnswerProviderInfo): readonly unkn
 
 /** Streamed answer through a provider's Chat Completions endpoint. Same contract as answerDirect. */
 export async function* chatAnswerStream(fetcher: DirectFetch, provider: AnswerProviderInfo, key: string, model: string, instructions: string, history: readonly ChatMessage[], signal: AbortSignal, options: AnswerRequestOptions = {}): AsyncGenerator<string> {
+  if (provider.api === "anthropic") { yield* anthropicAnswerStream(fetcher, provider, key, model, instructions, history, signal, options); return; }
   const verified = answerModelInfo(model)?.contextWindow;
   // Custom ids keep the provisional budget used for unknown OpenAI ids.
   const window = verified ?? 4096;
@@ -192,6 +194,7 @@ export interface ChatCompletion {
 
 /** One non-streamed chat completion (copilot analysis, lookups, verdicts, key test). */
 export async function chatComplete(fetcher: DirectFetch, provider: AnswerProviderInfo, key: string, model: string, messages: readonly ChatMessage[], options: { maxTokens: number; json?: boolean; tools?: readonly unknown[]; signal?: AbortSignal; purpose?: string }): Promise<ChatCompletion> {
+  if (provider.api === "anthropic") return anthropicComplete(fetcher, provider, key, model, messages, { maxTokens: options.maxTokens, ...(options.signal ? { signal: options.signal } : {}), ...(options.purpose ? { purpose: options.purpose } : {}) });
   const body = JSON.stringify(chatRequestBody(provider, model, messages, { stream: false, maxTokens: options.maxTokens, ...(options.json ? { json: true } : {}), ...(options.tools ? { tools: options.tools } : {}) }));
   const response = await providerFetch(fetcher, provider, "/chat/completions", key, body, options.signal, options.purpose ?? "request", model);
   const value: unknown = await response.json();
@@ -241,7 +244,7 @@ export async function testProviderKey(fetcher: DirectFetch, provider: AnswerProv
   if (!trimmed) return { status: "invalid", message: `Enter a ${provider.label} API key first.`, model };
   const started = Date.now();
   try {
-    await chatComplete(fetcher, provider, trimmed, model, [{ role: "user", content: "Reply with OK." }], { maxTokens: answerModelInfo(model)?.reasoning ? 512 : 32, ...(signal ? { signal } : {}), purpose: "key test" });
+    await chatComplete(fetcher, provider, trimmed, model, [{ role: "user", content: "Reply with OK." }], { maxTokens: answerModelInfo(model)?.reasoning || provider.api === "anthropic" ? 512 : 32, ...(signal ? { signal } : {}), purpose: "key test" });
   } catch (error) {
     const code = error instanceof DirectProviderError ? error.code : "";
     if (code === "provider-authentication") return { status: "invalid", message: `${provider.label} rejected this key. Check that it was copied completely and belongs to this region.`, model };
