@@ -1,3 +1,13 @@
+> **About this fork (kim730127-crypto/helix-g2-meeting-aid)**
+> Based on [FJiangArthur/Even-G2-Intelligence](https://github.com/FJiangArthur/Even-G2-Intelligence) (MIT). It adds two things:
+> a **meeting prep** lane (Setup > Meeting prep: settled topics, must-raise questions and prepared answers) and **Claude** (Anthropic Messages API) as an answer provider.
+>
+> **Verification status - not tested on real G2 glasses.** Everything here was checked only with unit tests (mocked provider responses), type checks and the Even Hub simulator.
+> It has not been run on actual Even Realities G2 glasses, inside the Even Realities app WebView on a phone, in a real meeting, or with a real Anthropic API key.
+> Unverified in particular: how the cues look and read on the lens, live latency, Claude's CORS behaviour in the real WebView, and whether `effort: "low"` is accepted on every Claude account.
+> Claude has no speech-to-text, so transcription still needs Deepgram, Soniox or OpenAI. Meeting audio and text go to whichever cloud providers you configure; do not use this for confidential or contract meetings, and tell participants if you record.
+> Details: [docs/PROVIDERS_AND_SEARCH.md](docs/PROVIDERS_AND_SEARCH.md).
+
 <p align="center"><img src="docs/assets/helix-logo-512.png" width="120" alt="Helix logo: two pixel helix strands"></p>
 
 <h1 align="center">Helix G2</h1>
