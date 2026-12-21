@@ -14,7 +14,7 @@
   "dependencies": {
     "@evenrealities/even_hub_sdk": "0.0.16",
     "@helix/conversation-sdk": "0.7.0",
-    "pdfjs-dist": "4.10.38"
+    "pdfjs-dist": "6.5.438"
   },
   "devDependencies": {
     "@evenrealities/evenhub-cli": "0.1.14",
