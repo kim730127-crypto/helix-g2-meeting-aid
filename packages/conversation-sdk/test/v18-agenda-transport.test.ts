@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { HOLD_LINES } from '../src/practice-cues.js';
 import { DirectConversationTransport } from "../src/direct-transport.js";
 import { HelixConversationClient } from "../src/client.js";
 import { InMemoryNoteSink } from "../src/notes.js";
@@ -104,4 +105,57 @@ describe("providerJudge", () => {
     const text = await providerJudge({ fetch: fetcher, key: "k", model: "deepseek-flash", provider })({ items: [], lines: [] }, new AbortController().signal);
     expect(JSON.parse(text).wrapUp).toBe(true);
   });
+});
+
+describe('voice-approved meeting answers', () => {
+  const opinion = 'OPINION | Pilot | kw: pilot, 시범 운영 | a: Let’s start with a pilot. | ka: 시범 운영부터 하죠. | q: Which part would you change? | ko: 어디를 바꾸실 건가요?';
+  it('keeps approved lines local, handles pushback and holds on unknown topics', async () => {
+    const pack = parseAgendaPack(opinion);
+    expect(pack.errors).toEqual([]);
+    const lines = ['Let us discuss the pilot.', 'That will not work for us.', 'Could you guarantee delivery on Monday?'];
+    const fetcher = vi.fn(async (url: string) => url.endsWith('transcriptions') ? Response.json({ text: lines.shift() }) : stream('invented'));
+    const { client, events } = setup(fetcher, { pack: () => pack.pack, onSay: () => {}, onNotice: () => {} });
+    await client.start({ ...config, speaker: { label: 'Other', role: 'other' }, automation: { detectQuestions:true, answerQuestions:true, saveNotes:false } }, { openai: 'fixture' });
+    for (let n = 1; n <= 3; n++) {
+      await client.sendAudio(new Int16Array(3200).fill(4000)); await client.commitAudio();
+      await vi.waitFor(() => expect(events.filter(e => e.type === 'answer.completed')).toHaveLength(n));
+    }
+    const replies=events.filter(e=>e.type==='answer.completed');
+    expect(replies.map(e=>e.text).slice(0,2)).toEqual(['Let’s start with a pilot.', 'Which part would you change?']);
+    expect(replies).toHaveLength(3);expect(replies[2]?.hold).toBe(true);expect(HOLD_LINES).toContain(replies[2]?.text);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    await client.dispose();
+  });
+});
+
+describe('presentation meeting',()=>{
+ const line={page:3,quote:'The studio opened in 2020.',question:'언제 열었나요?',en:'Our studio opened in 2020.'};
+ function briefing(fetcher:(url:string,init?:RequestInit)=>Promise<Response>){
+  const transport=new DirectConversationTransport({fetch:fetcher,briefing:()=>[line]});
+  const client=new HelixConversationClient(transport,{vad:false,noteSink:new InMemoryNoteSink(),autoSaveSuggestedNotes:false});
+  const answers:string[]=[];client.subscribe(event=>{if(event.type==='answer.completed')answers.push(event.text);});
+  return {client,answers};
+ }
+ it('answers an audience question and holds on an unsupported question without free-form fallback',async()=>{
+  const mock=vi.fn(async(url:string,init?:RequestInit)=>{
+   if(url.endsWith('transcriptions'))return Response.json({text:'When did the studio open?'});
+   const body=JSON.parse(String(init?.body));expect(body.input).not.toContain(line.quote);expect(body.input).not.toContain(line.question);
+   return Response.json(message(JSON.stringify({ids:body.input.includes('location')?[]:[1]})));
+  });
+  const {client,answers}=briefing(mock);
+  await client.start({...config,speaker:{label:'Other',role:'other'},automation:{detectQuestions:true,answerQuestions:true,saveNotes:false}},{openai:'fixture'});
+  await client.sendAudio(new Int16Array(3200).fill(4000));await client.commitAudio();
+  await vi.waitFor(()=>expect(answers).toEqual(['[p.3] '+line.en]));
+  await client.ask('What is the location?');await vi.waitFor(()=>expect(HOLD_LINES).toContain(answers.at(-1)));
+  expect(mock).toHaveBeenCalledTimes(3);await client.dispose();
+ });
+ it('does not let stalled or late answers replace the hold line',async()=>{
+  vi.useFakeTimers();try{
+   let finish!:(r:Response)=>void;
+   const {client,answers}=briefing(()=>new Promise<Response>(resolve=>finish=resolve));
+   await client.start(config,{openai:'fixture'});await client.ask('When did you open?');await vi.advanceTimersByTimeAsync(3001);
+   expect(answers).toHaveLength(1);expect(HOLD_LINES).toContain(answers[0]);finish(Response.json(message('{"ids":[1]}')));
+   await vi.advanceTimersByTimeAsync(1);expect(answers).toHaveLength(1);await client.dispose();
+  }finally{vi.useRealTimers();}
+ });
 });

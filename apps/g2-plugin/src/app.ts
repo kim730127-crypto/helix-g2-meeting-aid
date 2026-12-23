@@ -1,3 +1,4 @@
+import { mountVoiceRoom } from './voice-room';
 import type { DirectConversationOptions, ConversationTransport } from "@helix/conversation-sdk";
 import type { G2BridgePort } from "./controller";
 import {
@@ -85,6 +86,7 @@ export async function bootstrap(root: HTMLElement, bridge: G2BridgePort & { rebu
     rehearsalScripts: REHEARSAL_SCRIPTS.map(script => ({ id: script.id, title: script.title })),
   });
   ui.attachHistory(controller);
+  const voiceRoom = mountVoiceRoom(root,controller,()=>ui.refreshAgendaPack());
   const pixelArtToggle = root.querySelector<HTMLInputElement>("#glasses-pixel-art");
   if (pixelArtToggle) {
     pixelArtToggle.checked = pixelArt;
@@ -167,7 +169,9 @@ export async function bootstrap(root: HTMLElement, bridge: G2BridgePort & { rebu
   });
 
   const connect = async (form: SessionFormState) => {
-    await controller.connect(form);
+    if(!voiceRoom.ready()) throw new Error('선택한 자료로 회의를 준비하거나 자료를 지워 주세요.');
+    voiceRoom.lock(true);
+    try {await controller.connect(form);} catch(error){voiceRoom.lock(false);throw error;}
     const persistence = await persistProviderCredentials(
       bridge,
       providerCredentialsFromForm(form),
@@ -271,6 +275,7 @@ export async function bootstrap(root: HTMLElement, bridge: G2BridgePort & { rebu
     describe: () => `${lastStatus || "starting"} ${Math.round((Date.now() - statusSince) / 60_000)}m · dom ${document.getElementsByTagName("*").length}`,
     onResume: reason => { void controller.resumeFromBackground(reason); },
     onHide: reason => {
+      voiceRoom.hide();
       // Frozen or leaving (not merely hidden: a locked phone keeps listening): the Mac stops capturing now, not after its 10 s timeout.
       if (reason !== "hidden") controller.suspendTapForPage(reason);
       const flush = (controller as { flushHistory?: () => Promise<void> }).flushHistory;
@@ -287,6 +292,7 @@ export async function bootstrap(root: HTMLElement, bridge: G2BridgePort & { rebu
   precheck();
 
   installPageTeardown(window, () => {
+    voiceRoom.hide();
     stopWatching();
     try { stopDevice?.(); } catch { /* optional */ }
     unsubscribeResume(); unsubscribeTap(); unsubscribeTapEndpoint();

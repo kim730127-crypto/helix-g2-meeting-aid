@@ -13,6 +13,8 @@ export type SpeakerRole = "self" | "other" | "unknown";
 export type FeedQuestionKind = "they" | "you" | "request";
 
 export interface FeedItem {
+  readonly prepared?: boolean;
+  readonly materialEvidence?: readonly {page:number;quote:string}[];
   readonly id: string;
   readonly kind: FeedKind;
   readonly label: string;
@@ -685,6 +687,7 @@ export class ConversationPresentation {
   public setStatus(status: string, error?: string): void {
     const ending = ENDING_STATUSES.includes(status);
     if (ending) {
+      this.feed = this.feed.filter(item=>!item.prepared);
       this.glasses = { ...this.glasses, cue: undefined, manualPending: false };
       this.retireAnswer();
     } else if (error) {
@@ -868,6 +871,9 @@ export class ConversationPresentation {
         break;
       }
       case "answer.completed": {
+        const generated=event.context.prompt?.id==='live-material';
+        const prepared=generated || event.context.endpoint?.id==='meeting-prep';
+        if(prepared && ENDING_STATUSES.includes(this.status)) return;
         if (!this.acceptsAnswer(event.answerId, event.questionId)) return;
         this.glasses = { ...this.glasses, cue: undefined, manualPending: false };
         if (event.questionId === this.manualQuestionId) this.manualQuestionId = undefined;
@@ -876,7 +882,9 @@ export class ConversationPresentation {
           id: event.answerId,
           kind: "answer",
           // v0.16: the reply to a context request is a line to say, not an answer to a question.
-          label: event.partial ? "Helix · answer cut off" : isContextRequest(this.questionFor(event.questionId)) ? LINE_ANSWER_LABEL : "Helix · answer",
+          ...(prepared ? {prepared:true}:{}),
+          ...(generated ? {materialEvidence:event.materialEvidence}:{}),
+          label: generated ? '발표자료 · AI 답변 초안' : prepared ? (event.text.startsWith('[p.') ? '발표자료 · 승인 문장' : event.hold ? '확인 후 답변' : '회의 준비 · 승인 문장') : event.partial ? "Helix · answer cut off" : isContextRequest(this.questionFor(event.questionId)) ? LINE_ANSWER_LABEL : "Helix · answer",
           ...(event.partial ? { partial: true } : {}),
           body: event.text,
           meta: `${Math.round(event.context.latencyMs.totalMs)} ms`,
@@ -885,7 +893,7 @@ export class ConversationPresentation {
         this.glasses = {
           ...this.glasses,
           question: this.questionFor(event.questionId),
-          answer: { id: event.answerId, questionId: event.questionId, text: event.text, speaker: "Helix", streaming: false, ...(event.partial ? { partial: true } : {}) },
+          answer: { id: event.answerId, questionId: event.questionId, text: generated ? `AI draft ${event.text}` : event.text, speaker: "Helix", streaming: false, ...(event.partial ? { partial: true } : {}) },
           error: undefined, notice: undefined,
         };
         break;

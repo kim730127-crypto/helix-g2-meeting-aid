@@ -1,3 +1,4 @@
+import { voiceRoomMarkup } from './voice-room';
 import { clearDiagnostics, diagnosticsReport, previousPageExit } from "./diagnostics";
 import {
   ANSWER_MODELS,
@@ -1359,7 +1360,13 @@ export class CompanionUi {
       if (item.partial) footer.append(el("small", "cut-off-note", CUT_OFF_NOTE));
       const retrieval = retrievalNote(meta);
       if (retrieval) { const note = document.createElement("small"); note.className = "retrieval-note"; note.textContent = retrieval; footer.append(note); }
-      footer.append(verifyButton(item.body, item.id, "answer"));
+      if (item.materialEvidence?.length) {
+        const details=document.createElement('details'), summary=document.createElement('summary');
+        summary.textContent='근거 원문 보기';details.append(summary);details.className='material-evidence';
+        for(const {page,quote} of item.materialEvidence)details.append(el('p','field-note','p.'+page+' · '+quote));
+        footer.append(details);
+      }
+      if (!item.prepared) footer.append(verifyButton(item.body, item.id, "answer"));
       article.append(footer);
     }
     if (item.kind === "question" && item.questionKind === "you" && !item.answered) {
@@ -1901,8 +1908,9 @@ export function companionMarkup(rehearsalScripts: readonly RehearsalScriptOption
           <div id="configuration-panel" class="configuration-panel">
             <p id="session-profile-summary" class="profile-summary">General · Reactive · Realtime → ${DEFAULT_ANSWER_MODEL}</p>
 
+            ${voiceRoomMarkup}
             <section id="rehearsal-group" class="config-group rehearsal-group" aria-labelledby="rehearsal-title" data-no-persist${rehearsalHidden}>
-              <div class="config-group-heading"><h3 id="rehearsal-title">Rehearsal</h3><p>Play a scripted conversation through the live pipeline to try Helix without speaking. Connect first.</p></div>
+              <div class="config-group-heading"><h3 id="rehearsal-title">Scripted rehearsal</h3><p>Play a scripted conversation through the live pipeline to try Helix without speaking. Connect first.</p></div>
               <div class="field-grid rehearsal-grid">
                 <label for="rehearsal-script">Script
                   <select id="rehearsal-script">${rehearsalScripts.map(script => `<option value="${escapeHtml(script.id)}">${escapeHtml(script.title)}</option>`).join("")}</select>
@@ -2006,7 +2014,7 @@ export function companionMarkup(rehearsalScripts: readonly RehearsalScriptOption
               <div class="mode-prompt" data-no-persist>
                 <label for="agenda-pack">Meeting prep (agenda, prepared answers)</label>
                 <textarea id="agenda-pack" rows="8" maxlength="20000" spellcheck="false" placeholder="DONE | topic | kw: words | note: reminder | a: prepared answer&#10;RAISE | topic | kw: words | q: English question | ko: Korean meaning&#10;QA | q: question they may ask | a: prepared answer"></textarea>
-                <p id="agenda-pack-status" class="field-note" role="status">One line per item. DONE: settled in prep, shows a light OK note. RAISE: you must bring it up, shows the English line to say. QA: a question they may ask, with your prepared answer. Applies from the next connection.</p>
+                <p id="agenda-pack-status" class="field-note" role="status">One line per item. OPINION: approved voice practice (optional in document mode). DONE: settled in prep, shows a light OK note. RAISE: you must bring it up, shows the English line to say. QA: a question they may ask, with your prepared answer. Applies from the next connection.</p>
                 <div class="mode-prompt-actions">
                   <button id="agenda-pack-save" class="button button-secondary button-small" type="button">Save prep</button>
                   <button id="agenda-pack-example" class="button button-quiet button-small" type="button">Insert example</button>

@@ -7,7 +7,7 @@ import {
 } from "../src/index.js";
 
 // All speech, cues and sources in this file are synthetic.
-const T0 = new Date(2026, 2, 2, 10, 0, 0).getTime();
+const T0 = Date.UTC(2026, 2, 2, 10, 0, 0); // Match the UTC history fixture in every test time zone.
 const flush = async (ms = 0) => { await vi.advanceTimersByTimeAsync(ms); for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0); };
 const usage = { input_tokens: 10, output_tokens: 10 };
 const message = (text: string) => ({ status: "completed", usage, output: [{ type: "message", content: [{ type: "output_text", text }] }] });

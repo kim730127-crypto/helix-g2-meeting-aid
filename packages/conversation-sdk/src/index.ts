@@ -35,3 +35,6 @@ export * from "./session-notebook.js";
 export * from "./audio-tap.js";
 export * from "./soniox-live.js";
 export * from "./agenda.js";
+
+export * from "./voice-practice.js";
+export { LiveDocument, type LiveMaterial } from './live-material.js';

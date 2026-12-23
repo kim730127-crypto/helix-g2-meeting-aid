@@ -1,3 +1,4 @@
+const mockAnthropicKey = ['sk', 'ant', 'fake', 'key', 'for', 'test'].join('-');
 import { describe, expect, it, vi } from "vitest";
 import { AudioEvent, AudioInputSource, AudioSpeakerRole, StartUpPageCreateResult, type EvenHubEvent } from "@evenrealities/even_hub_sdk";
 import { DirectConversationTransport, type DirectConversationOptions } from "@helix/conversation-sdk";
@@ -50,7 +51,7 @@ describe("meeting prep config", () => {
   it("trims, caps and refuses text that holds an API key; it survives normalizePluginConfig", () => {
     expect(cleanAgendaPack("  RAISE | a | q: Why?  ")).toBe("RAISE | a | q: Why?");
     expect(cleanAgendaPack("x".repeat(30_000))!.length).toBe(20_000);
-    expect(cleanAgendaPack("note sk-abcdefghijklmnopqrstuvwxyz123456")).toBeUndefined();
+    expect(cleanAgendaPack('note sk-' + 'a'.repeat(32))).toBeUndefined();
     expect(cleanAgendaPack("   ")).toBeUndefined();
     expect(agendaPackProblem("api_key: abcdefghijklmnop1234")).toBeTruthy();
     expect(agendaPackProblem("Authorization: Bearer abcdefghijklmnopqrstuvwx")).toBeTruthy();
@@ -194,7 +195,7 @@ describe("Claude as the answer provider, end to end", () => {
       (options?: DirectConversationOptions) => new DirectConversationTransport({ ...options, fetch: fetcher }));
     await controller.initialize();
     await controller.setAgendaPack(`${PACK}\nQA | q: When can you share the stability data? | a: We can share the data package next week.`);
-    await controller.connect({ ...form, answerProvider: "anthropic", model: "claude-haiku-5-5", copilotModel: "claude-haiku-5-5", anthropicApiKey: "sk-ant-fake-key-for-test", autoQuestion: true, autoAnswer: true } as never);
+    await controller.connect({ ...form, answerProvider: "anthropic", model: "claude-haiku-5-5", copilotModel: "claude-haiku-5-5", anthropicApiKey: mockAnthropicKey, autoQuestion: true, autoAnswer: true } as never);
     fake.queueTranscript("When can you share the stability data? And which territories do you want?");
     await controller.beginHold();
     const pcm = synthSpeechPcm(700);
@@ -203,12 +204,12 @@ describe("Claude as the answer provider, end to end", () => {
     await vi.waitFor(() => expect(presentation.snapshot().feed.some(item => item.kind === "answer" && item.body.includes("data package next week"))).toBe(true), { timeout: 8000, interval: 20 });
     await vi.waitFor(() => expect(presentation.snapshot().suggestions.length).toBe(1), { timeout: 8000, interval: 20 });
     const stream = claudeCalls.find(call => call.stream)!, judge = claudeCalls.find(call => !call.stream)!;
-    expect(stream.headers).toMatchObject({ "x-api-key": "sk-ant-fake-key-for-test", "anthropic-dangerous-direct-browser-access": "true" });
+    expect(stream.headers).toMatchObject({ "x-api-key": mockAnthropicKey, "anthropic-dangerous-direct-browser-access": "true" });
     expect(String(stream.body.system)).toContain("PREPARED BRIEF");
     expect(String(stream.body.system)).toContain("We can share the data package next week.");
     expect(judge.body).toMatchObject({ stream: false, output_config: { effort: "low" } });
     expect(openaiPaths).toEqual([]);
-    expect(JSON.stringify([...storage.values()])).not.toContain("sk-ant-fake-key-for-test"); // keys are not written to settings
+    expect(JSON.stringify([...storage.values()])).not.toContain(mockAnthropicKey); // keys are not written to settings
     await controller.disconnect();
   });
 

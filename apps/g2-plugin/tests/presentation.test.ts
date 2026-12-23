@@ -349,3 +349,33 @@ describe("ConversationPresentation status detail", () => {
     expect(presentation.snapshot().glasses.transcript).toBeUndefined();
   });
 });
+
+it('shows the same cited presentation answer on phone and HUD and purges it on Stop',()=>{
+ const p=new ConversationPresentation();p.setStatus('listening');p.apply(questionEvent('brief','When did you open?'));
+ const answer=answerCompletedEvent('cited','brief','[p.3] Our studio opened in 2020.');
+ const event={...answer,context:{...answer.context,endpoint:{...answer.context.endpoint,id:'meeting-prep'}}};
+ p.apply(event);expect(p.snapshot().glasses.answer?.text).toBe(answer.text);
+ expect(p.snapshot().feed.find(item=>item.id===answer.answerId)).toMatchObject({body:answer.text,prepared:true});
+ p.setStatus('stopped');p.apply({...event,answerId:'late'});expect(p.snapshot().glasses.answer).toBeUndefined();
+ expect(p.snapshot().feed.some(item=>item.prepared)).toBe(false);
+});
+it('shows an AI draft, keeps the supporting quote off the HUD and clears both after stop',()=>{
+ const p=new ConversationPresentation();p.setStatus('listening');p.apply(questionEvent('new-doc','Where are you?'));
+ const evt=answerCompletedEvent('doc-answer','new-doc','[p.2] We are based in Seoul.');
+ const evidence=[{page:2,quote:'The office is in Seoul.'}];
+ p.apply({...evt,materialEvidence:evidence,context:{...evt.context,prompt:{id:'live-material',version:'1'}}});
+ expect(p.snapshot().feed.at(-1)).toMatchObject({label:'발표자료 · AI 답변 초안',materialEvidence:evidence,prepared:true});
+ expect(p.snapshot().glasses.answer?.text).toBe('AI draft '+evt.text);expect(JSON.stringify(p.snapshot().glasses)).not.toContain('The office is');
+ p.setStatus('stopped');expect(JSON.stringify(p.snapshot())).not.toContain('The office is');expect(p.snapshot().glasses.answer).toBeUndefined();
+});
+
+it('labels a hold by its event, not by the chosen wording, with the same line on the HUD',()=>{
+  for(const hold of [true,false]) {
+    const p=new ConversationPresentation();p.setStatus('listening');p.apply(questionEvent('q','Can you confirm?'));
+    const a=answerCompletedEvent('a','q','Let me double-check that.');
+    p.apply({...a,...(hold?{hold:true as const}:{}),context:{...a.context,endpoint:{...a.context.endpoint,id:'meeting-prep'}}});
+    expect(p.snapshot().feed.at(-1)).toMatchObject({body:a.text,label:hold?'확인 후 답변':'회의 준비 · 승인 문장'});
+    expect(p.snapshot().glasses.answer?.text).toBe(a.text);
+    p.setStatus('stopped');expect(p.snapshot().feed.some(item=>item.prepared)).toBe(false);
+  }
+});

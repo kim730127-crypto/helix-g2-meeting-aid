@@ -1,12 +1,30 @@
-> **About this fork (kim730127-crypto/helix-g2-meeting-aid)**
-> Based on [FJiangArthur/Even-G2-Intelligence](https://github.com/FJiangArthur/Even-G2-Intelligence) (MIT). It adds two things:
-> a **meeting prep** lane (Setup > Meeting prep: settled topics, must-raise questions and prepared answers) and **Claude** (Anthropic Messages API) as an answer provider.
->
-> **Verification status - not tested on real G2 glasses.** Everything here was checked only with unit tests (mocked provider responses), type checks and the Even Hub simulator.
-> It has not been run on actual Even Realities G2 glasses, inside the Even Realities app WebView on a phone, in a real meeting, or with a real Anthropic API key.
-> Unverified in particular: how the cues look and read on the lens, live latency, Claude's CORS behaviour in the real WebView, and whether `effort: "low"` is accepted on every Claude account.
-> Claude has no speech-to-text, so transcription still needs Deepgram, Soniox or OpenAI. Meeting audio and text go to whichever cloud providers you configure; do not use this for confidential or contract meetings, and tell participants if you record.
-> Details: [docs/PROVIDERS_AND_SEARCH.md](docs/PROVIDERS_AND_SEARCH.md).
+## Helix Meeting Aid for G2 · v0.18.0-beta.1
+
+**아직 실제 Even Realities G2 안경에서 이 버전을 테스트하지 못했습니다.** 휴대폰의 Even Realities 앱에서도 동작을 확인하지 못했습니다. 직접 사용해 보셨다면 [사용기를 남겨 주세요](https://github.com/kim730127-crypto/helix-g2-meeting-aid/issues/new?template=g2-feedback.yml). 안경에서 글씨가 잘 읽혔는지, 질문이 끝나고 답변이 제때 떴는지 알려 주시면 사용기를 바탕으로 보완하겠습니다.
+
+**I haven’t tested this build on real Even Realities G2 glasses or in the Even Realities phone app.** If you try it, please [share your experience](https://github.com/kim730127-crypto/helix-g2-meeting-aid/issues/new?template=g2-feedback.yml). Could you read the text comfortably? Did the answer appear in time to use it? I’ll use your feedback to improve the next build.
+
+[Download the developer preview](https://github.com/kim730127-crypto/helix-g2-meeting-aid/releases/tag/v0.18.0-beta.1) · [G2 사용기 남기기 / Share feedback](https://github.com/kim730127-crypto/helix-g2-meeting-aid/issues/new?template=g2-feedback.yml)
+
+공개 게시판입니다. 사용기에 API 키, 실제 대화나 녹음, 발표자료, 개인정보를 넣지 마세요.
+
+GitHub Issues are public. Please leave out API keys, meeting transcripts, recordings, slides and personal details.
+
+I checked the new features with automated tests and a local browser demo using sample slides and simulated responses. Live API behavior, answer quality, microphone routing and on-device latency are unverified.
+
+### Try it with a public sample
+
+1. In **Setup > 발표자료로 바로 회의**, choose a PPTX or a text-based PDF. Review the extracted text, select up to 12 pages (16,000 characters total) and confirm the data transfer. You can skip rehearsal.
+2. Choose **Meeting** and **OpenAI Responses**. Enter your own OpenAI API key, enable question detection and automatic answers, then select **Connect** and **Listen**.
+3. Ask a question, then a follow-up. The app prepares a short English draft with page numbers. Open **근거 원문 보기** on the phone to check the source. Don’t rely on the draft without checking it.
+
+If the source is insufficient, the check fails or the three-second lookup window expires, the app suggests one of ten short replies instead of guessing. It uses each one once per cycle in a random order. The timer starts after transcription. A slow connection, a translation or a fact split across lines may lead to a deferred answer.
+
+**Privacy and cost:** Use only public material you may share. Get everyone’s consent before recording or sending speech. Selected text, the question and recent conversation go to OpenAI for drafting and checking (up to two requests per question). Optional Korean voice rehearsal sends audio and dialogue to OpenAI and the last confirmed question and answer to Claude for coaching. Provider charges may apply. Stop clears the attached material and temporary answers, not saved Meeting prep or the separate meeting history. Check transcription and storage settings before you start.
+
+This is an independent fork of [Helix G2](https://github.com/FJiangArthur/Even-G2-Intelligence) by Art Jiang (MIT). It adds Meeting prep, Claude support, optional Korean voice rehearsal and slide-based English replies. The original project documentation follows below.
+
+---
 
 <p align="center"><img src="docs/assets/helix-logo-512.png" width="120" alt="Helix logo: two pixel helix strands"></p>
 

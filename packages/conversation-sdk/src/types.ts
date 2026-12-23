@@ -452,6 +452,10 @@ export interface AnswerDeltaEvent extends GatewayEventBase {
 }
 
 export interface AnswerCompletedEvent extends GatewayEventBase {
+  /** Local deferral, not an approved fact or generated claim. */
+  readonly hold?: true;
+  /** Session-only evidence for a generated reply. Not a history record. */
+  readonly materialEvidence?: readonly { page:number; quote:string }[];
   readonly type: "answer.completed";
   readonly answerId: string;
   readonly questionId?: string;

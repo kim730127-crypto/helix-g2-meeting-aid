@@ -1,0 +1,35 @@
+name: G2 사용기 / G2 field report
+description: 실제 안경에서 사용해 본 경험을 알려 주세요. Tell me what worked and what didn’t.
+title: "[G2 feedback] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        이 글은 공개됩니다. 실제 대화, 자료, 녹음, API 키, 개인정보는 올리지 마세요.
+        This is public. Use a made-up example only. No API keys, real conversations, recordings, slides or personal details.
+  - type: dropdown
+    id: environment
+    attributes:
+      label: 어디에서 사용하셨나요? / Test environment
+      options:
+        - G2 안경과 휴대폰 / G2 glasses and phone
+        - 시뮬레이터 / Simulator
+        - 기타 / Other
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: 앱 버전과 휴대폰 운영체제 / Build and phone OS
+      placeholder: "v0.18.0-beta.1, iOS or Android"
+  - type: textarea
+    id: experience
+    attributes:
+      label: 사용해 보니 어땠나요? / What was it like to use?
+      description: 글씨 크기, 답변 속도, 보류 문구 등에서 좋았던 점과 불편했던 점을 알려 주세요. How readable, timely and natural were the prompts?
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 무엇을 바꾸면 좋을까요? / What would you change?

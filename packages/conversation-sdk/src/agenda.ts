@@ -1,6 +1,6 @@
 /**
  * Meeting prep ("agenda pack"): what the wearer prepared before the meeting, and a tracker that follows the
- * live conversation against it. Three entry kinds, written one per line (see parseAgendaPack):
+ * live conversation against it. Four entry kinds, written one per line (see parseAgendaPack):
  *
  *   DONE  | topic | kw: a, b | note: Korean note | a: prepared English answer   settled in prep: a light OK note when it comes up
  *   RAISE | topic | kw: a, b | q: English question | ko: Korean gloss             the wearer must raise it: a line to say
@@ -18,7 +18,7 @@ import { chatComplete } from "./chat-providers.js";
 import { usageRecord } from "./model-catalog.js";
 import type { AnswerProviderInfo } from "./provider-registry.js";
 
-export type AgendaKind = "done" | "raise" | "qa";
+export type AgendaKind = "done" | "raise" | "qa" | "opinion";
 export type AgendaState = "pending" | "raised" | "asked" | "covered";
 
 export interface AgendaEntry {
@@ -41,6 +41,7 @@ const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029\uE000-\uF8FF]/gu;
 const clean = (value: string, max: number) => value.replace(CONTROL, " ").replace(/\s+/gu, " ").trim().slice(0, max).trim();
 
 const KIND_WORDS: Readonly<Record<string, AgendaKind>> = Object.freeze({
+  opinion: "opinion", 의견: "opinion",
   done: "done", ok: "done", settled: "done", 합의: "done", 완료: "done", 논의됨: "done",
   raise: "raise", must: "raise", ask: "raise", 제기: "raise", 질문: "raise", 필수: "raise",
   qa: "qa", answer: "qa", 예상질문: "qa", 답변: "qa",
@@ -63,7 +64,7 @@ export function parseAgendaPack(text: string): AgendaParseResult {
     if (!line || line.startsWith("#")) return;
     const parts = line.split("|").map(part => part.trim());
     const kind = KIND_WORDS[parts[0]!.toLowerCase()];
-    if (!kind) { errors.push(`line ${index + 1}: starts with "${clean(parts[0]!, 20)}", expected DONE, RAISE or QA`); return; }
+    if (!kind) { errors.push(`line ${index + 1}: starts with "${clean(parts[0]!, 20)}", expected DONE, RAISE, QA or OPINION`); return; }
     if (entries.length >= AGENDA_LIMITS.entries) { if (!errors.some(e => e.startsWith("more than"))) errors.push(`more than ${AGENDA_LIMITS.entries} entries: the rest is ignored`); return; }
     const fields: Partial<Record<"kw" | "note" | "q" | "a" | "ko" | "ka", string>> = {};
     let topic = "";
@@ -87,6 +88,9 @@ export function parseAgendaPack(text: string): AgendaParseResult {
     if (!entry.topic) { errors.push(`line ${index + 1}: no topic or question`); return; }
     if (kind === "raise" && !entry.askEn) { errors.push(`line ${index + 1}: RAISE needs a q: English question`); return; }
     if (kind === "qa" && (!entry.askEn || !entry.answerEn)) { errors.push(`line ${index + 1}: QA needs q: and a:`); return; }
+    if (kind === 'opinion' && (!topic || !keywords.length || !entry.answerEn || !entry.askEn || !entry.answerKo || !entry.askKo || (fields.a?.length ?? 0)>140 || (fields.q?.length ?? 0)>140)) {
+      errors.push(`line ${index+1}: OPINION needs topic, kw, a, ka, q and ko (English up to 140 characters)`); return;
+    }
     entries.push(entry);
   });
   return { pack: { entries }, errors };
@@ -97,7 +101,8 @@ export function formatAgendaPack(pack: AgendaPack): string {
   const out: string[] = [];
   for (const e of pack.entries) {
     const kw = e.keywords.length ? ` | kw: ${e.keywords.join(", ")}` : "";
-    if (e.kind === "qa") out.push(`QA | q: ${e.askEn} | a: ${e.answerEn}${e.answerKo ? ` | ka: ${e.answerKo}` : ""}${e.askKo ? ` | ko: ${e.askKo}` : ""}${kw}`);
+    if (e.kind === "opinion") out.push(`OPINION | ${e.topic}${kw} | a: ${e.answerEn} | ka: ${e.answerKo} | q: ${e.askEn} | ko: ${e.askKo}`);
+    else if (e.kind === "qa") out.push(`QA | q: ${e.askEn} | a: ${e.answerEn}${e.answerKo ? ` | ka: ${e.answerKo}` : ""}${e.askKo ? ` | ko: ${e.askKo}` : ""}${kw}`);
     else if (e.kind === "raise") out.push(`RAISE | ${e.topic}${kw} | q: ${e.askEn}${e.askKo ? ` | ko: ${e.askKo}` : ""}`);
     else out.push(`DONE | ${e.topic}${kw}${e.note ? ` | note: ${e.note}` : ""}${e.answerEn ? ` | a: ${e.answerEn}` : ""}`);
   }

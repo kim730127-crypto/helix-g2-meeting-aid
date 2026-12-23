@@ -16,6 +16,9 @@ import { ContextInsightAnalyzer, type ContextInsight } from "./context-insights.
 import { needsWebLookup } from "./questions.js";
 import { answerModelInfo, usageRecord, type RawUsage } from "./model-catalog.js";
 import { ConversationCopilot } from "./copilot.js";
+import { LiveDocument, LIVE_MODEL, type LiveMaterial, type CitedReply } from './live-material.js';
+import { VoicePractice, type BriefingFact } from './voice-practice.js';
+import { PracticeCues, HOLD_LINE, HoldRotation } from './practice-cues.js';
 import { AgendaTracker, agendaBrief, providerJudge, type AgendaNotice, type AgendaPack } from "./agenda.js";
 import { RealtimeTranscriber, type RealtimeSessionOptions, type RealtimeSocketFactory } from "./realtime-transcription.js";
 import { SonioxLiveTranscriber, sonioxTerms, SONIOX_LIVE_MODEL, type SonioxSegment, type SonioxSocketFactory } from "./soniox-live.js";
@@ -241,6 +244,10 @@ interface Runtime {
   agenda?: AgendaTracker;
   /** The prep pack as it stood when the session began; later edits apply from the next connection. */
   agendaPack?: AgendaPack;
+  practice?: PracticeCues;
+  holds?: HoldRotation;
+  material?: LiveDocument;
+  briefing?: readonly BriefingFact[];
   realtime?: RealtimeState;
   soniox?: SonioxState;
   /** Uploaded-STT path: per-frame speaker roles since the last commit. */
@@ -283,6 +290,9 @@ export interface DirectConversationOptions {
    * Meeting prep. `pack` is read when a session starts (and for every answer's brief). The tracker's lines to say
    * arrive through `onSay` (the full current list, "say" suggestions with ids "agenda:<id>"); settled topics through `onNotice`.
    */
+  /** Explicitly reviewed, session-only English presentation lines. */
+  briefing?: () => readonly BriefingFact[];
+  liveMaterial?: () => LiveMaterial | undefined;
   agenda?: { pack: () => AgendaPack | undefined; onSay: (lines: readonly CopilotSuggestion[]) => void; onNotice: (notice: AgendaNotice) => void; enabled?: () => boolean };
   /** Every provider call with usage: answer, transcription, copilot, lookup, verify, insight, fact-check. */
   onUsage?: (usage: UsageRecord) => void;
@@ -371,6 +381,10 @@ export class DirectConversationTransport implements ConversationTransport, Copil
     return summarizeSession(this.fetcher, key, model, session, options);
   }
   async connect(): Promise<void> { this.setState("open"); }
+  /** Stop a lookup before the host waits for microphone drain. */
+  cancelPreparedLookup(): void {
+    if(this.runtime?.practice){ this.runtime.answerAbort?.abort();this.runtime.material?.close();this.runtime.briefing=undefined; }
+  }
   async disconnect(): Promise<void> {
     this.cancelInsights();
     this.cancelFactChecks();
@@ -378,6 +392,7 @@ export class DirectConversationTransport implements ConversationTransport, Copil
     this.runtime?.agenda?.close();
     this.runtime?.realtime?.transcriber.close();
     this.runtime?.soniox?.transcriber.close();
+    this.runtime?.material?.close();
     this.runtime?.abort.abort();
     if (this.runtime) { this.runtime.credentials = {}; this.runtime.chunks = []; this.runtime.answerQueue = []; this.runtime.recent.clear(); this.runtime.transcript = new TranscriptContext(); this.runtime.manualHistory = []; }
     this.runtime = undefined; this.setState("closed");
@@ -425,7 +440,11 @@ export class DirectConversationTransport implements ConversationTransport, Copil
       if (this.runtime) throw new Error("A phone conversation is already active.");
       const config = normalizeSessionConfig(command.session), credentials = normalizeSessionStartCredentials(command.credentials) ?? {};
       const stt = config.providers?.transcriptionProvider ?? "openai-whisper";
+      const material=this.options.liveMaterial?.();
       const answer = config.providers?.answerProvider ?? "openai-responses";
+      if (material && (config.mode !== 'general' || answer !== 'openai-responses')) {
+        throw new Error('발표자료를 연결하려면 Meeting 모드와 OpenAI Responses를 선택하세요.');
+      }
       const provider = answerProviderInfo(answer);
       if (!TRANSCRIPTION_MODELS[stt] || !provider) throw new Error("Select a supported phone transcription and answer provider.");
       const chat = provider.api !== "openai", answerKey = credentials[provider.credential];
@@ -440,13 +459,24 @@ export class DirectConversationTransport implements ConversationTransport, Copil
       const model = chat ? providerModel(provider, config.endpoint.model, "answer") : config.endpoint.model;
       const runtime: Runtime = { config, credentials, stt, answer, model, provider, answerKey, abort: new AbortController(), chunks: [], samples: 0, speech: false, sequence: 0, committed: 0, queue: Promise.resolve(), transcript: new TranscriptContext(), manualHistory: [], answerEpoch: 0, manualActive: false, answering: false, answerQueue: [], recent: new RecentQuestions(this.options.answerQueue?.dedupeMs ?? QUESTION_DEDUPE_MS), heard: 0, busyNoticeAt: 0, pending: 0, blocked: false, notes: [], roles: new SpeakerRoleTally(),
         counters: { received: 0, uplinked: 0, gated: 0, cleared: 0, committed: 0, clearedTurns: 0, finals: 0, empty: 0, failed: 0, wakes: 0, commitToFinal: [], firstDelta: [], gatedPeak: 0, gatedPeakWake: 0, notices: [] }, noise: 0.004, audible: 0 };
+      if(material){
+        if (!credentials.openai) throw new Error('자료 기반 답변에는 OpenAI 키가 필요합니다.');
+        runtime.material=new LiveDocument(material);
+        runtime.practice=new PracticeCues({entries:[]});
+      }
+      const facts = material ? undefined : this.options.briefing?.();
+      if (facts?.length) {
+        if (!credentials.openai) throw new Error('발표자료 답변에는 OpenAI 키가 필요합니다.');
+        runtime.briefing = facts.map(({page,en})=>({page,en,quote:'',question:''}));
+        runtime.practice = new PracticeCues({entries:[]});
+      }
       this.runtime = runtime;
-      const insights = this.options.insights;
+      const insights = material ? undefined : this.options.insights;
       if (insights) runtime.insights = new ContextInsightAnalyzer({ fetch: this.fetcher, key: answerKey, sessionId: config.sessionId, profile: answer, model, ...(chat ? { provider } : {}), onUsage: usage => this.usage(runtime, usage), length: () => this.answerLength(),
         enabled: () => this.runtime === runtime && !runtime.abort.signal.aborted && !runtime.blocked && insights.enabled(),
         onResult: result => { if (this.runtime === runtime && !runtime.abort.signal.aborted && !runtime.manualActive) insights.onResult(result); },
       });
-      const factCheck = this.options.factCheck;
+      const factCheck = material ? undefined : this.options.factCheck;
       // OpenAI answers keep the original OpenAI web-search path. Other providers search through their own
       // verified search, else through OpenAI when an OpenAI key is present, else not at all.
       const searchRoute = chat ? () => resolveSearchRoute(answer, credentials, this.options.copilot?.settings().copilotModel) : undefined;
@@ -455,7 +485,7 @@ export class DirectConversationTransport implements ConversationTransport, Copil
         enabled: () => this.runtime === runtime && !runtime.abort.signal.aborted && factCheck.enabled(),
         onResult: result => { if (this.runtime === runtime && !runtime.abort.signal.aborted) factCheck.onResult(result); },
       });
-      const copilot = this.options.copilot;
+      const copilot = material ? undefined : this.options.copilot;
       if (copilot) {
         const live = () => this.runtime === runtime && !runtime.abort.signal.aborted;
         const guard = <A extends unknown[]>(fn?: (...args: A) => void) => (...args: A) => { if (live() && fn) fn(...args); };
@@ -470,9 +500,12 @@ export class DirectConversationTransport implements ConversationTransport, Copil
             ...(copilot.notebook ? { notebook: () => live() ? copilot.notebook?.() : undefined } : {}),
           } });
       }
-      const agenda = this.options.agenda, pack = agenda?.pack();
-      if (agenda && pack) {
+      // In document sessions, an opt-in enables local OPINION cues only, never the agenda judge.
+      const agenda = this.options.agenda, pack = material && !material.opinions ? undefined : agenda?.pack();
+      if (material && pack) runtime.practice = new PracticeCues({entries:pack.entries.filter(e=>e.kind==='opinion')});
+      if (!material && agenda && pack) {
         runtime.agendaPack = pack;
+        if (pack.entries.some(e => e.kind === 'opinion')) runtime.practice = new PracticeCues(pack);
         const tracker = new AgendaTracker({ pack,
           judge: providerJudge({ fetch: this.fetcher, key: answerKey, ...(chat ? { provider } : {}), onUsage: usage => this.usage(runtime, usage),
             model: (() => { const requested = this.options.copilot?.settings().copilotModel ?? DEFAULT_COPILOT_SETTINGS.copilotModel; return chat ? providerModel(provider, requested, "copilot") : requested; })() }),
@@ -557,6 +590,35 @@ export class DirectConversationTransport implements ConversationTransport, Copil
     const monologue = this.monologue(runtime, speaker, timing, mode, transcript);
     // v0.17: live cues already check what is said, so the automatic web fact-check lane stands down while they
     // are on (one check, one card). Manual verification is unaffected.
+    if (runtime.practice) {
+      // Keep direct document and rehearsed speech out of competing free-form generators.
+      if (runtime.material && mode !== 'general') return;
+      runtime.material?.observe(transcript);
+      if (runtime.blocked || !(this.options.agenda?.enabled?.() ?? true)) return;
+      runtime.agenda?.submit({ id: transcriptId, text: transcript, role: speaker.role, at: Date.now() });
+      const auto = this.automation(runtime);
+      if (speaker.role === 'self' || monologue || auto.answerQuestions === false || auto.detectQuestions === false || !shouldAnswerDetectedQuestions(this.strategy(runtime))) return;
+      const question = extractQuestions(transcript, 1)[0];
+      if (runtime.manualActive) return;
+      const needsAnswer = !!question || /[?？]/u.test(transcript);
+      const followUp=!!runtime.material && /^(?:and (?:then|why|how|where|when)|what about|how about|why|how so|tell me more|그럼|그러면|왜요|언제요|어디요|그건요|그것은요|더 설명)/iu.test(transcript.trim());
+      if ((runtime.briefing || runtime.material) && (needsAnswer || followUp)) {
+        // Never queue an obsolete source lookup behind the next audience question.
+        const id=crypto.randomUUID();
+        this.emitQuestion(runtime,question?.text ?? transcript,id,speaker,latency,'question',transcriptId);
+        this.runAnswer(runtime,{input:transcript,query:transcript,questionId:id,speaker,trigger:'question',timing,latency,queuedAt:Date.now()});
+        return;
+      }
+      if(runtime.material && !needsAnswer && !/\b(?:disagree|concern|push back|too late|not work)\b|우려|반대|어렵/iu.test(transcript))return;
+      const line = runtime.practice.select(transcript,needsAnswer);
+      if (line) {
+        runtime.answerAbort?.abort();
+        const id = question ? crypto.randomUUID() : undefined;
+        if (question && id) this.emitQuestion(runtime, question.text, id, speaker, latency, 'question', transcriptId);
+        this.preparedAnswer(runtime, line, speaker, latency, id ? 'question' : 'proactive', id);
+      }
+      return;
+    }
     if (this.cuesActive(runtime)) runtime.factChecker?.cancel();
     else runtime.factChecker?.submit(transcriptId, transcript);
     runtime.copilot?.submit(transcriptId, transcript, speaker, { monologue });
@@ -1077,10 +1139,58 @@ export class DirectConversationTransport implements ConversationTransport, Copil
     } catch { return []; } // answering never waits on or fails with the knowledge base
     finally { clearTimeout(timer); signal.removeEventListener("abort", cancel); }
   }
+  private preparedAnswer(runtime: Runtime, line: string | typeof HOLD_LINE, speaker:Speaker, latency:ConversationContext['latencyMs'], trigger: ResponseTrigger, questionId?:string): void {
+    const context = this.context(runtime,speaker,latency,trigger);
+    const text = line === HOLD_LINE ? (runtime.holds ??= new HoldRotation()).next() : line;
+    const source = { ...context, endpoint: { url:'urn:helix:provider:meeting-prep', id:'meeting-prep', provider:'local', model:'approved-lines-v1' }, answerProvider: { profileId:'meeting-prep', model:'approved-lines-v1' }, prompt: {id:'meeting-prep',version:'1'} };
+    this.emit(runtime, { ...this.base(runtime),type:'answer.completed', answerId:crypto.randomUUID(), ...(questionId ? {questionId} : {}), ...(line === HOLD_LINE ? {hold:true} : {}), text,context:source });
+  }
   /** Resolves true when an answer (complete or cut off) was emitted; false when superseded before that. */
   private async answerTurn(runtime: Runtime, job: AnswerJob, signal: AbortSignal, current: () => boolean, clock: AnswerClock): Promise<boolean> {
     const { input, query: bare, questionId, speaker, trigger, timing, latency, scope } = job;
     if (!current()) return false;
+    if (runtime.practice) {
+      if (runtime.material && (this.mode(runtime) !== 'general' || !(this.options.agenda?.enabled?.() ?? true))) {
+        this.preparedAnswer(runtime,HOLD_LINE,speaker,latency,trigger,questionId);
+        return true;
+      }
+      const query = scope ? runtime.transcript.local().split('\n').at(-1) ?? '' : bare;
+      let line: string | typeof HOLD_LINE = runtime.practice.select(query,true) ?? HOLD_LINE;
+      if (runtime.material && line===HOLD_LINE) {
+        const request=new AbortController(),cancel=()=>request.abort();
+        signal.addEventListener('abort',cancel,{once:true});
+        const timer=setTimeout(cancel,3000),started=Date.now();
+        let reply:CitedReply|undefined;
+        try {
+          const expired=new Promise<undefined>(resolve=>request.signal.addEventListener('abort',()=>resolve(undefined),{once:true}));
+          reply=await Promise.race([runtime.material.answer(query,this.fetcher,runtime.credentials.openai!,request.signal,u=>this.usage(runtime,u)),expired]);
+        } catch { /* Refusal, failed validation and network errors never enter the general lane. */ }
+        finally {clearTimeout(timer);signal.removeEventListener('abort',cancel);}
+        if(!current() || this.mode(runtime) !== 'general' || !(this.options.agenda?.enabled?.() ?? true))return false;
+        if(reply && !request.signal.aborted && Date.now()-started<3000){
+          const context=this.context(runtime,speaker,{...latency,totalMs:Date.now()-timing.triggerAt},trigger);
+          this.emit(runtime,{...this.base(runtime),type:'answer.completed',answerId:crypto.randomUUID(),...(questionId?{questionId}:{}),text:reply.text,
+            materialEvidence:reply.evidence,context:{...context,endpoint:directEndpoint('openai-responses',LIVE_MODEL),
+            answerProvider:{profileId:'openai-responses',model:LIVE_MODEL},prompt:{id:'live-material',version:'1'}}});
+          return true;
+        }
+      }
+      if (runtime.briefing && line===HOLD_LINE) {
+        const lookup=new AbortController(), cancel=()=>lookup.abort();
+        signal.addEventListener('abort',cancel,{once:true});
+        const timer=setTimeout(cancel,3000);
+        try {
+          const api=new VoicePractice(runtime.credentials.openai!,'',this.fetcher);
+          const expired=new Promise<undefined>(resolve=>lookup.signal.addEventListener('abort',()=>resolve(undefined),{once:true}));
+          const match=await Promise.race([api.match(query,runtime.briefing,lookup.signal),expired]);
+          if(match && !lookup.signal.aborted) line=match;
+        } catch { /* Never retry as a free-form answer. */ }
+        finally {clearTimeout(timer);signal.removeEventListener('abort',cancel);}
+      }
+      if(!current() || !(this.options.agenda?.enabled?.() ?? true)) return false;
+      this.preparedAnswer(runtime,line,speaker,{...latency,totalMs:Date.now()-timing.triggerAt},trigger,questionId);
+      return true;
+    }
     const began = timing.triggerAt;
     const config = runtime.config;
     let custom: string | undefined;

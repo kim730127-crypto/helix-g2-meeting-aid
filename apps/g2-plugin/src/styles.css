@@ -1105,3 +1105,34 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 /* News search: publication date on a source chip. */
 .source-date { opacity: 0.75; white-space: nowrap; }
+
+/* Spoken practice: one action per turn, separated from the scripted playback tool. */
+#voice-room { min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
+#voice-room :is(#voice-active,#voice-before,#voice-talk,#voice-review,#voice-check,#voice-cards,fieldset) { display: grid; gap: 12px; grid-template-columns:minmax(0,1fr); min-width:0; }
+#voice-room p { margin:0; color:var(--ink-2); line-height:1.55; }
+#voice-room :is(#voice-status,.voice-tag) { color:var(--amber-text); font-size:14px; font-weight:650; }
+#voice-room #voice-question { color:var(--ink); font-size:19px; line-height:1.5; font-weight:650; }
+#voice-room :is(#voice-status,#voice-question):empty { display:none; }
+#voice-room #voice-advice { border-inline-start:3px solid var(--cyan); padding-inline-start:12px; }
+#voice-room #voice-advice strong { color:var(--cyan); }
+#voice-room .button { min-height:48px; white-space:normal; line-height:1.4; }
+#voice-room #voice-record { flex:1; }
+#voice-room #voice-record[aria-pressed=true] { --btn-bg:var(--rose); --btn-shade:var(--drop); }
+#voice-room fieldset { border:1px solid var(--line); padding:12px; margin:0; }
+#voice-room legend { font-weight:700; color:var(--cyan); }
+#voice-room textarea { width:100%; min-width:0; font-size:16px; resize:vertical; }
+#voice-room .toggle { min-height:44px; align-items:center; }
+#voice-room :focus-visible { outline:2px solid var(--cyan); outline-offset:2px; }
+#briefing { border-block:1px solid var(--line); padding:10px 0; }
+#practice-optional summary { padding:10px 0; color:var(--cyan); font-weight:650; cursor:pointer; }
+#briefing, #practice-optional[open], #briefing :is(#brief-review,#brief-confirm,#brief-facts,#brief-pages,#brief-attached) { display:grid; gap:10px; grid-template-columns:minmax(0,1fr); }
+#briefing input[type=file] { width:100%; min-width:0; font-size:14px; }
+#briefing :is(#brief-pages,#brief-facts) { max-height:48vh; overflow:auto; }
+#briefing .toggle span span { display:block; white-space:pre-wrap; overflow-wrap:anywhere; margin-bottom:6px; }
+#briefing .toggle span span:first-child { color:var(--cyan); }
+#brief-status:empty { display:none; }
+#brief-status { color:var(--cyan)!important; }
+.material-evidence { min-width:0; width:100%; overflow-wrap:anywhere; }
+.material-evidence summary { cursor:pointer; min-height:44px; line-height:44px; color:var(--cyan); }
+#practice-optional { min-width:0; }
+#voice-room [hidden] { display:none!important; }

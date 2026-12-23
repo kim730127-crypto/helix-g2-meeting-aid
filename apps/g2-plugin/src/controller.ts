@@ -1,3 +1,4 @@
+import { PracticeMic } from './practice-mic';
 import {
   AudioInputSource,
   AudioSpeakerRole,
@@ -861,8 +862,36 @@ export class G2ConversationController {
     await this.offerResume();
   }
 
+  private connectingPracticeGuard = false;
+  private briefingSource?: { take:()=>import('@helix/conversation-sdk').LiveMaterial|undefined; clear:()=>void };
+  public registerBriefing(source:NonNullable<G2ConversationController['briefingSource']>) { this.briefingSource=source; }
+  public get meetingBusy() {return !!(this.session || this.client || this.connectingPracticeGuard || this.disposed || this.exiting);}
+  private practiceExit?: () => void;
+  private readonly practiceMic = new PracticeMic((open,source)=>this.bridge.audioControl(open,source));
+  public beginPractice(onExit:()=>void):boolean {
+    if (!this.initialized || this.disposed || this.exiting || this.connectingPracticeGuard || this.practiceExit || this.session || this.client || this.micOn || this.micOpening || this.practiceMic.busy) return false;
+    this.practiceExit = onExit; return true;
+  }
+  public async recordPractice(limit:()=>void) {
+    if (!this.practiceExit || this.disposed || this.exiting) throw new Error('Practice not active');
+    await this.practiceMic.start(limit);
+  }
+  public finishPracticeReply() { return this.practiceMic.stop(true); }
+  public async endPractice() {
+    try { await this.practiceMic.stop(); } finally { this.practiceExit = undefined; }
+  }
   public async connect(form: SessionFormState): Promise<void> {
+    if (this.connectingPracticeGuard) throw new Error("Connection already in progress.");
+    if (this.practiceExit || this.practiceMic.busy) throw new Error('먼저 음성 리허설을 종료하세요. 마이크가 꺼지지 않으면 앱을 다시 여세요.');
+    this.connectingPracticeGuard = true;
+    try { await this.connectMeeting(form); } finally { this.connectingPracticeGuard = false; }
+  }
+  private async connectMeeting(form: SessionFormState): Promise<void> {
     this.requireInitialized();
+    const hasMaterial=!!this.briefingSource?.take();
+    if(hasMaterial && (form.conversationMode !== 'general' || form.answerProvider !== 'openai-responses')) throw new Error('발표자료를 연결하려면 Meeting 모드와 OpenAI Responses를 선택하세요.');
+    if(hasMaterial && !providerCredentialsForSession(form)?.openai) throw new Error('자료 기반 답변에는 OpenAI 키가 필요합니다.');
+    if(hasMaterial && (this.session || this.client)) throw new Error('기존 회의를 종료하고 자료를 다시 선택하세요.');
     await this.disconnect();
     this.presentation.reset();
     this.agendaSay = []; this.copilotSay = []; this.agendaFrozen = false;
@@ -927,6 +956,11 @@ export class G2ConversationController {
       responseStrategy: () => this.config.responseStrategy,
       modeInstructions: mode => this.config.modePrompts?.[mode],
       // v0.18 meeting prep: prepared answers feed the answer brief; must-raise lines arrive as "say" suggestions; settled topics as light cues.
+      liveMaterial: () => {
+        const material=this.briefingSource?.take();
+        if(hasMaterial && !material) throw new Error('발표자료가 해제되었습니다. 다시 연결하세요.');
+        return material;
+      },
       agenda: {
         pack: () => this.agendaPackParsed()?.pack,
         enabled: () => this.agendaOn() && !this.agendaFrozen && !this.disposed && !this.exiting,
@@ -1037,6 +1071,9 @@ export class G2ConversationController {
     } catch (error) {
       this.presentation.setStatus("failed", errorMessage(error));
       await this.releaseClient();
+      if(hasMaterial && this.session===session){
+        this.session=undefined;this.sessionKey=undefined;this.archiveSessionId=undefined;this.agendaFrozen=true;
+      }
       throw error;
     }
     this.resumeFlag = undefined;
@@ -1797,6 +1834,8 @@ export class G2ConversationController {
 
   public async disconnect(): Promise<void> {
     const hadClient = !!this.client;
+    if (this.transport instanceof DirectConversationTransport) this.transport.cancelPreparedLookup();
+    if (hadClient || this.session) this.briefingSource?.clear();
     this.flushSessionKnowledge(); // phone agent: save copilot knowledge before the session ends
     this.rehearsal?.stop();
     this.cancelInsights();
@@ -1826,6 +1865,8 @@ export class G2ConversationController {
     if (this.disposed) return;
     this.flushSessionKnowledge(); // phone agent: save copilot knowledge before teardown
     this.disposed = true;
+    this.practiceExit?.();
+    this.briefingSource?.clear();
     this.cancelInsights();
     this.cancelImport();
     this.cancelPdfImport(); if (this.autoImportTimer !== undefined) { clearInterval(this.autoImportTimer); this.autoImportTimer = undefined; } // v0.13
@@ -2393,6 +2434,7 @@ export class G2ConversationController {
    * allocation, no diagnostics) so the queue drains as fast as the page can take it.
    */
   private receiveAudio(audio: AudioEvent): void {
+    if (this.practiceExit || this.practiceMic.busy) { this.practiceMic.receive(audio); return; }
     // Mac audio tap selected: the Even microphone is closed; anything it still delivers (a moment after a switch) is not the session's audio.
     // A steady stream means an Even microphone is open that should not be (a close that was lost before the switch): it is closed again.
     if (this.micSource === MAC_TAP_SOURCE) { noteMicDropped("source"); if (!this.micOpening && !this.disposed) this.noteStrayAudio(Date.now(), audio.source ?? AudioInputSource.Glasses); return; }
@@ -3072,6 +3114,7 @@ export class G2ConversationController {
     // Deletion suspends persistence, not live transcript/answer priority tracking.
     if (this.archiveSessionId !== session.id || this.historyDeletions.has(session.id)) return;
     if (!event.text.trim()) return;
+    if (event.type==='answer.completed' && (event.context.endpoint?.id==='meeting-prep' || event.context.prompt?.id==='live-material')) return;
     const kind = event.type === "transcript.final" ? "transcript" : event.type === "question.detected" ? "question" : "answer";
     const id = event.type === "transcript.final" ? event.transcriptId : event.type === "question.detected" ? event.questionId : event.answerId;
     const memory = event.type === "answer.completed" ? this.memoryByQuestion.get(event.questionId ?? "") : undefined;
